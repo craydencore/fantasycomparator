@@ -1,0 +1,1155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warp shader demo — multi</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0f141c; color: #cbd5e1; font: 13px system-ui, sans-serif; overflow: hidden; }
+  #c { display: block; width: 100vw; height: 100vh; }
+  #hud { position: fixed; left: 12px; bottom: 12px; background: rgba(15,20,28,.85); padding: 8px 12px; border-radius: 6px; pointer-events: none; }
+  #hud table { border-collapse: collapse; }
+  #hud td, #hud th { padding: 1px 8px 1px 0; text-align: left; font-variant-numeric: tabular-nums; }
+  #hud th { opacity: .6; font-weight: 500; }
+  #hud tr.sel td { color: #fff; font-weight: 600; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
+  .tag { padding: 3px 8px; border-radius: 4px; background: rgba(15,20,28,.8); border: 1px solid; font-size: 12px; cursor: pointer; pointer-events: auto; white-space: nowrap; user-select: none; }
+  .tag.sel { background: rgba(255,255,255,.15); font-weight: 600; }
+  .ruler-tag { padding: 1px 9px; border-radius: 7px; background: #0b1018; border: 1px solid #475569; color: #e2e8f0; font: 600 11px system-ui, sans-serif; white-space: nowrap; pointer-events: none; }
+  .ruler-tag.zero { border-color: #38bdf8; color: #7dd3fc; }
+  #err { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; color: #f87171; white-space: pre-wrap; padding: 40px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/",
+  "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.20/dist/lil-gui.esm.min.js"
+} }
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">Loading…</div>
+<div id="err"></div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import GUI from 'lil-gui';
+import { SKIN_TONES, createActorMaterials, injectSpaceWarpVertex } from './ThreeSkinShader.js';
+
+const C = THREE.MathUtils.clamp;
+const hud = document.getElementById('hud');
+const fail = (e) => { const el = document.getElementById('err'); el.style.display = 'flex'; el.textContent = String(e?.stack || e); console.error(e); };
+
+// ---------- renderer / scene ----------
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+
+const labelRenderer = new CSS2DRenderer();
+Object.assign(labelRenderer.domElement.style, { position: 'fixed', top: '0', left: '0', pointerEvents: 'none' });
+document.body.appendChild(labelRenderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0f141c);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+
+const perspCamera = new THREE.PerspectiveCamera(35, 1, 5, 10000);
+perspCamera.position.set(185, 88, 355);
+// orthographic: no perspective, so models line up exactly with the length grid
+const orthoCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 20000);
+let orthoHalfH = 200; // half the visible height in mm (at zoom 1)
+let camera = perspCamera; // the active camera
+const controls = new OrbitControls(camera, canvas);
+controls.target.set(0, -12, 85);
+controls.enableDamping = true;
+
+const key = new THREE.DirectionalLight(0xfff4ea, 2.1);
+key.position.set(160, 260, 220);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { near: 50, far: 2000, left: -700, right: 700, top: 700, bottom: -500 });
+key.shadow.bias = -0.0005;
+key.shadow.normalBias = 2.5;
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xc8dcff, 0.85); fill.position.set(-210, 60, 140); scene.add(fill);
+const rim = new THREE.DirectionalLight(0xffdfc8, 1.0); rim.position.set(0, 130, -190); scene.add(rim);
+
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(2400, 1200), new THREE.MeshStandardMaterial({ color: 0x192130, roughness: 0.88, metalness: 0.08 }));
+floor.rotation.x = -Math.PI / 2;
+floor.position.set(0, -340, 145);
+floor.receiveShadow = true;
+scene.add(floor);
+const grid = new THREE.GridHelper(2400, 240, 0x334155, 0x1e293b); // 1 cell = 1 cm
+grid.position.set(0, -339, 145);
+scene.add(grid);
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  labelRenderer.setSize(w, h);
+  perspCamera.aspect = w / h;
+  perspCamera.updateProjectionMatrix();
+  updateOrthoFrustum();
+}
+function updateOrthoFrustum() {
+  const aspect = innerWidth / innerHeight;
+  Object.assign(orthoCamera, { left: -orthoHalfH * aspect, right: orthoHalfH * aspect, top: orthoHalfH, bottom: -orthoHalfH });
+  orthoCamera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+// ---------- state ----------
+const PALETTE = ['#38bdf8', '#f59e0b', '#a78bfa', '#34d399', '#f472b6', '#facc15', '#fb7185', '#2dd4bf'];
+const DEFAULTS = {
+  arousal: 1.0, ghost: false,
+  erectLength: 152, erectGirth: 122, flaccidLength: 92, flaccidGirth: 96,
+  erectXhead: 100, erectYhead: 100, flaccidXhead: 90, flaccidYhead: 90,
+  erectForeskinPct: 15, flaccidForeskinPct: 100, circumcised: 0,
+  erectTaper: 0, flaccidTaper: 0,
+  angleDeg: 0, curveLatDeg: 0, curveVertDeg: 0,
+  ballsScale: 100, ballsHeight: 0, veins: 65, skinTone: 'w',
+  // custom tone (skinTone: 'custom')
+  customSkin: '#f7dbca', customGlans: '#cf7672', autoGlans: true, customBlend: 0.9,
+};
+const S = {
+  layout: 'side',     // side | stack | overlay
+  gap: 50,            // mm between entities
+  physics: true,
+  animate: false,
+  labels: true,
+  ghostsOnTop: true,  // overlay: draw ghosts through the solid one
+  grid: true,         // ruler grid along the length axis
+  gridUnit: 'in',     // in | cm
+  gridMarkers: true,  // per-entity length bars on the grid
+  toon: false,         // anime / cel-shaded rendering
+  toonBright: 1.98,    // overall brightness of the anime look
+  toonShadowDepth: 0.79, // soft: how dark the shadow side gets (0 = no shadow, 1 = full)
+  toonStyle: 'soft',   // soft (painted anime) | cel (hard bands)
+  toonSpec: 0.79,      // highlight strength
+  toonSpecSize: 0.76,  // highlight size (0 small/tight .. 1 big/blurry)
+  toonShadow: '#e52a39', // shadow tint (multiplied into the dark side)
+  toonSmooth: 0.85,    // how much the sculpted bumps are smoothed out of the shading
+  toonTexSoft: 1.5,    // mip bias when sampling the colour texture: higher = smoother, more painted
+  toonFlatten: 0.78,   // remove the texture's baked light/dark so the anime lighting reads cleanly
+  toonNormAmt: 0.98,   // how much of the normal maps (pores, veins, glans) shows
+  toonSteps: 6,        // cel: light bands
+  toonOutline: 0.4,    // ink outline width (mm), 0 = off
+  toonRim: 0.26,       // rim / reflected-light strength
+  toonRimWidth: 0.42,  // soft: width of the hard reflected-light edge
+  toonSaturation: 1,
+  selected: 0,
+};
+const entities = [];
+let meta, source, masksTex, veinsTex, glansTex;
+let nameCounter = 0;
+
+// ---------- assets ----------
+const texLoader = new THREE.TextureLoader();
+const dataTex = (url) => new Promise((res, rej) => texLoader.load(url, (t) => { t.flipY = false; t.colorSpace = THREE.NoColorSpace; res(t); }, undefined, rej));
+
+function prepareSource(sceneRoot) {
+  // aPenisWeight: per-vertex weight on the "penis_root" bone (shared geometry, so done once)
+  sceneRoot.traverse((n) => {
+    if (!n.isSkinnedMesh) return;
+    const g = n.geometry, sIdx = g.attributes.skinIndex, sW = g.attributes.skinWeight;
+    const rootJ = n.skeleton.bones.findIndex((b) => b.name === 'penis_root');
+    const arr = new Float32Array(g.attributes.position.count);
+    for (let i = 0; i < arr.length; i++) {
+      if (rootJ < 0) { arr[i] = 1; continue; }
+      let w = 0;
+      if (sIdx.getX(i) === rootJ) w += sW.getX(i);
+      if (sIdx.getY(i) === rootJ) w += sW.getY(i);
+      if (sIdx.getZ(i) === rootJ) w += sW.getZ(i);
+      if (sIdx.getW(i) === rootJ) w += sW.getW(i);
+      arr[i] = w;
+    }
+    g.setAttribute('aPenisWeight', new THREE.BufferAttribute(arr, 1));
+    g.setAttribute('aSmoothNormal', smoothNormals(g, 12));
+  });
+}
+
+// Laplacian-smoothed vertex normals (welded across UV seams) so soft shading ignores small sculpted bumps
+function smoothNormals(g, iterations) {
+  const pos = g.attributes.position, nrm = g.attributes.normal, count = pos.count;
+  const weld = new Int32Array(count), keys = new Map();
+  for (let i = 0; i < count; i++) {
+    const k = `${Math.round(pos.getX(i) * 1e5)},${Math.round(pos.getY(i) * 1e5)},${Math.round(pos.getZ(i) * 1e5)}`;
+    if (!keys.has(k)) keys.set(k, keys.size);
+    weld[i] = keys.get(k);
+  }
+  const m = keys.size;
+  const nbr = Array.from({ length: m }, () => new Set());
+  const idx = g.index ? g.index.array : Array.from({ length: count }, (_, i) => i);
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = weld[idx[t]], b = weld[idx[t + 1]], c = weld[idx[t + 2]];
+    nbr[a].add(b).add(c); nbr[b].add(a).add(c); nbr[c].add(a).add(b);
+  }
+  let cur = new Float32Array(m * 3);
+  for (let i = 0; i < count; i++) { const w = weld[i] * 3; cur[w] += nrm.getX(i); cur[w + 1] += nrm.getY(i); cur[w + 2] += nrm.getZ(i); }
+  let next = new Float32Array(m * 3);
+  for (let it = 0; it < iterations; it++) {
+    for (let v = 0; v < m; v++) {
+      let x = cur[v * 3], y = cur[v * 3 + 1], z = cur[v * 3 + 2];
+      for (const u of nbr[v]) { x += cur[u * 3]; y += cur[u * 3 + 1]; z += cur[u * 3 + 2]; }
+      const l = Math.hypot(x, y, z) || 1;
+      next[v * 3] = x / l; next[v * 3 + 1] = y / l; next[v * 3 + 2] = z / l;
+    }
+    [cur, next] = [next, cur];
+  }
+  const out = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) out.set(cur.subarray(weld[i] * 3, weld[i] * 3 + 3), i * 3);
+  return new THREE.BufferAttribute(out, 3);
+}
+
+// ---------- anime / toon shading ----------
+// Two styles on one MeshToonMaterial:
+//   soft: smooth (linear) light ramp, warm tinted shadows, soft white highlight, smoothed normals
+//   cel : N hard light bands, hard highlight, usually with an ink outline
+const toonGradient = new THREE.DataTexture(new Uint8Array([255]), 1, 1, THREE.RedFormat);
+const toonShared = {
+  uToonStyle: { value: 1 },
+  uToonRim: { value: 0 },
+  uToonSat: { value: 1 },
+  uToonSpec: { value: 1 },
+  uToonSpecPow: { value: 40 },
+  uToonSmooth: { value: 0 },
+  uToonShadow: { value: new THREE.Color() },
+  uToonTexSoft: { value: 0 },
+  uToonRimWidth: { value: 0.7 },
+  uToonFlatten: { value: 0 },
+  uToonBright: { value: 1 },
+  uToonShadowDepth: { value: 1 },
+  uToonNormAmt: { value: 0 },
+  uOutlineWidth: { value: 0 }, // object space is metres
+};
+function updateToonGradient() {
+  const soft = S.toonStyle === 'soft';
+  let data;
+  if (soft) {
+    data = new Uint8Array([178, 222, 246, 255]); // gentle, bright ramp, interpolated
+    toonGradient.minFilter = toonGradient.magFilter = THREE.LinearFilter;
+  } else {
+    const n = C(Math.round(S.toonSteps), 2, 6);
+    data = new Uint8Array(n).map((_, i) => Math.round(255 * (0.42 + 0.58 * (i / (n - 1)))));
+    toonGradient.minFilter = toonGradient.magFilter = THREE.NearestFilter;
+  }
+  toonGradient.image = { data, width: data.length, height: 1 };
+  toonGradient.needsUpdate = true;
+  const u = toonShared;
+  u.uToonStyle.value = soft ? 1 : 0;
+  u.uToonRim.value = S.toonRim;
+  u.uToonSat.value = S.toonSaturation;
+  u.uToonSpec.value = S.toonSpec;
+  u.uToonSpecPow.value = THREE.MathUtils.lerp(160, 8, C(S.toonSpecSize, 0, 1));
+  u.uToonSmooth.value = soft ? S.toonSmooth : 0;
+  u.uToonShadow.value.set(S.toonShadow);
+  u.uToonTexSoft.value = S.toonTexSoft;
+  u.uToonRimWidth.value = 1 - S.toonRimWidth;
+  u.uToonFlatten.value = S.toonFlatten;
+  u.uToonBright.value = S.toonBright;
+  u.uToonShadowDepth.value = S.toonShadowDepth;
+  u.uToonNormAmt.value = S.toonNormAmt;
+  u.uOutlineWidth.value = S.toonOutline / 1000;
+}
+updateToonGradient();
+
+function createToonMaterials(origMat, mats) {
+  const toonUniforms = {
+    ...mats.warpUniforms, // same objects -> follows the entity's warp
+    ...toonShared,
+    uMasksMap: mats.skinUniforms.uMasksMap,
+    // same uniform objects as the realistic skin -> per-entity vein / glans strengths follow
+    uVeinNormalMap: mats.skinUniforms.uVeinNormalMap,
+    uGlansNormalMap: mats.skinUniforms.uGlansNormalMap,
+    uVeinNormStrength: mats.skinUniforms.uVeinNormStrength,
+    uGlansDetailStrength: mats.skinUniforms.uGlansDetailStrength,
+    // entity skin tone (same uniforms the realistic skin uses)
+    uSkinColor: mats.skinUniforms.uSkinColor,
+    uGlansColor: mats.skinUniforms.uGlansColor,
+    uRecolorMix: mats.skinUniforms.uRecolorMix,
+  };
+  const toon = new THREE.MeshToonMaterial({ map: origMat.map, normalMap: origMat.normalMap, gradientMap: toonGradient });
+  toon.toneMapped = false; // the shader applies its own curve (see the end of the fragment)
+  toon.normalScale = origMat.normalScale; // shared Vector2: follows the entity's "Veins %" bump strength
+  toon.customProgramCacheKey = () => 'penis_toon_warp_v8';
+  toon.onBeforeCompile = (shader) => {
+    // start from the smoothed normal so lighting ignores the sculpted bumps; the warp then bends it
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec3 aSmoothNormal;\nuniform float uToonSmooth;')
+      .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = normalize(mix(normal, aSmoothNormal, uToonSmooth));\n#ifdef USE_TANGENT\nvec3 objectTangent = vec3( tangent.xyz );\n#endif');
+    injectSpaceWarpVertex(shader, toonUniforms, { updateNormal: true, updateVNormal: true });
+    Object.assign(shader.uniforms, toonUniforms);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform sampler2D uMasksMap;
+        uniform vec3 uSkinColor;
+        uniform vec3 uGlansColor;
+        uniform float uRecolorMix;
+        uniform float uToonTexSoft;
+        uniform float uToonFlatten;
+        uniform float uToonBright;
+        uniform float uToonShadowDepth;
+        uniform float uToonRimWidth;
+        uniform vec3 uToonShadow;
+        uniform float uToonNormAmt;
+        uniform sampler2D uVeinNormalMap;
+        uniform sampler2D uGlansNormalMap;
+        uniform float uVeinNormStrength;
+        uniform float uGlansDetailStrength;
+        uniform float uToonStyle;
+        uniform float uToonRim;
+        uniform float uToonSat;
+        uniform float uToonSpec;
+        uniform float uToonSpecPow;`)
+      // flat colours: skin vs glans from the mask's red channel
+      .replace('#include <map_fragment>', `
+        // base colour straight from the model's texture, sampled from a blurrier mip level
+        // so the photo noise drops out and it reads like painted anime colour
+        vec3 texCol = texture(map, vMapUv, uToonTexSoft).rgb;
+        // flatten the shading baked into the texture (darker underside etc.): keep its hue,
+        // even out its brightness toward the texture's overall average so our lighting does the shading
+        const vec3 LUMW = vec3(0.299, 0.587, 0.114);
+        float tl = max(dot(texCol, LUMW), 1e-3);
+        float tAvg = dot(texture(map, vMapUv, 12.0).rgb, LUMW);
+        // entity skin tone: same recolour as the realistic skin (no-op for the default tone)
+        float gMask = smoothstep(0.15, 0.85, texture2D(uMasksMap, vMapUv).r);
+        texCol *= mix(1.0, clamp(tAvg * mix(1.0, 0.8, gMask) / tl, 0.5, 2.5), uToonFlatten);
+        vec3 detailRatio = clamp(texCol / vec3(0.52, 0.31, 0.23), vec3(0.42), vec3(1.48));
+        texCol = mix(texCol, mix(uSkinColor, uGlansColor, gMask) * detailRatio, uRecolorMix);
+        float lum = dot(texCol, vec3(0.299, 0.587, 0.114));
+        diffuseColor.rgb *= max(mix(vec3(lum), texCol, uToonSat), 0.0);`)
+      // skin normal map + vein + glans detail maps, on top of the smoothed normal
+      .replace('#include <normal_fragment_maps>', `
+        #ifdef USE_NORMALMAP_TANGENTSPACE
+          vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+          vec3 veinN = texture2D( uVeinNormalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+          vec3 glansN = texture2D( uGlansNormalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+          mapN.xy = (mapN.xy * normalScale + veinN.xy * uVeinNormStrength + glansN.xy * uGlansDetailStrength) * uToonNormAmt;
+          normal = normalize( tbn * mapN );
+        #else
+          #include <normal_fragment_maps>
+        #endif`)
+      .replace('#include <opaque_fragment>', `
+        {
+          vec3 N = normalize(normal);
+          vec3 V = normalize(vViewPosition);
+          float rimF = 1.0 - max(dot(N, V), 0.0);
+          #if NUM_DIR_LIGHTS > 0
+            vec3 Ld = directionalLights[0].direction;
+            float ndl = dot(N, Ld);
+            vec3 H = normalize(Ld + V);
+            float nh = max(dot(N, H), 0.0);
+            if (uToonStyle < 0.5) {
+              // ---- cel: three.js toon bands + hard spot + hard rim ----
+              outgoingLight = mix(outgoingLight, vec3(1.0), step(0.5, pow(nh, uToonSpecPow)) * uToonSpec);
+              outgoingLight += diffuseColor.rgb * uToonRim * step(0.62, rimF);
+            } else {
+              // ---- soft + hard round render ----
+              // big forms (gradient, core shadow, reflected edge) come from the smooth surface;
+              // the normal-map detail only adds fine shading and breaks up the highlight
+              vec3 Ns = normalize(nonPerturbedNormal);
+              float ndlS = dot(Ns, Ld);
+              float rimS = 1.0 - max(dot(Ns, V), 0.0);
+              vec3 base = diffuseColor.rgb;
+              float t = clamp(ndlS * 0.5 + 0.5, 0.0, 1.0);           // half-lambert, 0 = away from light
+              // soft body gradient: warm shadow colour -> lit colour
+              vec3 shadowTone = mix(vec3(1.0), mix(uToonShadow, vec3(1.0), 0.3) * 0.88, uToonShadowDepth);
+              vec3 col = mix(base * shadowTone, base * 1.06, smoothstep(0.15, 0.95, t));
+              // core shadow: a slightly deeper band just past the terminator
+              col *= 1.0 - 0.12 * uToonShadowDepth * smoothstep(0.5, 0.25, t);
+              // hard-edged reflected light along the shadow-side silhouette
+              float e = max(fwidth(rimS), 1e-3);
+              float band = smoothstep(uToonRimWidth - e, uToonRimWidth + e, rimS) * (1.0 - smoothstep(0.3, 0.6, t));
+              col = mix(col, base * mix(shadowTone, vec3(1.0), 0.6), band * uToonRim);
+              // fine detail from the normal maps (pores, veins, glans)
+              col *= 1.0 + clamp(ndl - ndlS, -0.5, 0.5) * 0.6;
+              // broad soft highlight toward the light, warm and pale
+              float hl = smoothstep(0.0, 1.0, pow(nh, uToonSpecPow));
+              col = mix(col, mix(base, vec3(1.0, 0.93, 0.86), 0.55) * 1.12, hl * uToonSpec);
+              outgoingLight = col;
+            }
+          #endif
+          // Own tone curve instead of the renderer's filmic one: linear through the mid-tones (so skin
+          // tones keep their relative lightness), soft roll-off only above the knee.
+          outgoingLight *= uToonBright * 0.62;
+          const float KNEE = 0.72;
+          vec3 over = max(outgoingLight - KNEE, 0.0);
+          outgoingLight = min(outgoingLight, vec3(KNEE)) + (1.0 - KNEE) * (1.0 - exp(-over / (1.0 - KNEE)));
+        }
+        #include <opaque_fragment>`);
+  };
+
+  // inverted-hull ink outline: back faces pushed out along the warped normal
+  const outline = new THREE.MeshBasicMaterial({ color: 0x140c0c, side: THREE.BackSide });
+  outline.customProgramCacheKey = () => 'penis_outline_warp_v1';
+  outline.onBeforeCompile = (shader) => {
+    injectSpaceWarpVertex(shader, toonUniforms, { updateNormal: true, updateVNormal: false });
+    Object.assign(shader.uniforms, toonUniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uOutlineWidth;')
+      .replace('#include <project_vertex>', 'transformed += normalize(objectNormal) * uOutlineWidth;\n#include <project_vertex>');
+  };
+  return { toonMaterial: toon, outlineMaterial: outline, toonUniforms };
+}
+
+const TOON_PRESETS = {
+  // soft = the defaults above
+  soft: { toonOutline: 0.4, toonRim: 0.26, toonRimWidth: 0.42, toonFlatten: 0.78, toonSaturation: 1, toonSpec: 0.79, toonSpecSize: 0.76, toonTexSoft: 1.5, toonNormAmt: 0.98 },
+  cel: { toonOutline: 1.2, toonRim: 0.35, toonSaturation: 1.3, toonSpec: 0.6, toonSpecSize: 0.25, toonTexSoft: 2.5, toonNormAmt: 0.25, toonFlatten: 0.8 },
+};
+
+// ---------- entities ----------
+function addEntity(params = {}, name) {
+  const color = PALETTE[entities.length % PALETTE.length];
+  const clone = SkeletonUtils.clone(source);
+  clone.scale.setScalar(1000); // metres -> mm
+  const root = new THREE.Group();
+  root.add(clone);
+
+  let mesh = null; const bones = {};
+  clone.traverse((n) => {
+    if (n.isSkinnedMesh) { mesh = n; n.castShadow = n.receiveShadow = true; n.frustumCulled = false; }
+    if (n.isBone) bones[n.name.replace(/\./g, '')] = n;
+  });
+  for (const b of ['DEFballsL', 'DEFballsR']) if (bones[b]) bones[b].userData.restPos = bones[b].position.clone();
+
+  const mats = createActorMaterials(mesh.material, masksTex, new THREE.Color(color), meta.glansCenterYMm ?? -2.02);
+  mats.skinUniforms.uVeinNormalMap.value = veinsTex;
+  mats.skinUniforms.uGlansNormalMap.value = glansTex;
+  mesh.material = mats.skinMaterial;
+  mesh.customDepthMaterial = mats.depthMaterial;
+  Object.assign(mats, createToonMaterials(mats.skinMaterial, mats));
+
+  // outline hull: same geometry, skeleton and morph weights as the real mesh
+  const outlineMesh = new THREE.SkinnedMesh(mesh.geometry, mats.outlineMaterial);
+  outlineMesh.bind(mesh.skeleton, mesh.bindMatrix);
+  outlineMesh.morphTargetInfluences = mesh.morphTargetInfluences; // shared array
+  outlineMesh.morphTargetDictionary = mesh.morphTargetDictionary;
+  outlineMesh.position.copy(mesh.position);
+  outlineMesh.quaternion.copy(mesh.quaternion);
+  outlineMesh.scale.copy(mesh.scale);
+  outlineMesh.frustumCulled = false;
+  outlineMesh.visible = false;
+  mesh.parent.add(outlineMesh);
+
+  const tagEl = document.createElement('div');
+  tagEl.className = 'tag';
+  tagEl.style.borderColor = color;
+  tagEl.style.color = color;
+  const tag = new CSS2DObject(tagEl);
+  root.add(tag);
+
+  const ent = {
+    name: name || `Entity ${++nameCounter}`, color, root, mesh, outlineMesh, bones, mats, tag, tagEl,
+    p: { ...DEFAULTS, ...params }, metrics: {},
+  };
+  tagEl.addEventListener('pointerdown', (e) => { e.stopPropagation(); select(entities.indexOf(ent)); });
+  syncTonePreset(ent.p);
+  entities.push(ent);
+  scene.add(root);
+  applyEntity(ent);
+  return ent;
+}
+
+function removeEntity(idx) {
+  if (entities.length <= 1) return;
+  const ent = entities.splice(idx, 1)[0];
+  scene.remove(ent.root);
+  ent.tag.element.remove();
+  Object.values(ent.mats).forEach((m) => m?.isMaterial && m.dispose());
+  S.selected = Math.min(S.selected, entities.length - 1);
+}
+
+// ---------- skin tone ----------
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+
+// Glans colour from a skin colour, fitted to the site's three presets (in sRGB HSL):
+// hue ~20° toward red, a bit less saturated, lightness pulled toward the middle.
+function deriveGlans(skinHex) {
+  const hsl = new THREE.Color(skinHex).getHSL({}, THREE.SRGBColorSpace);
+  const h = (hsl.h - 0.055 + 1) % 1;
+  const sat = C(hsl.s * 0.78, 0, 1);
+  const l = C(hsl.l + (0.42 - hsl.l) * 0.35, 0, 1);
+  return '#' + new THREE.Color().setHSL(h, sat, l, THREE.SRGBColorSpace).getHexString(THREE.SRGBColorSpace);
+}
+
+// Preset skin colours (glans follows via deriveGlans, or the manual glans colour if auto is off)
+const TONE_PRESETS = { w: '#f7dbca', s: '#bb815d', b: '#402717' };
+
+// a preset tone writes its colour into the skin-colour property, so the picker always shows what is used
+function syncTonePreset(p) {
+  if (p.skinTone in TONE_PRESETS) p.customSkin = TONE_PRESETS[p.skinTone];
+  if (p.autoGlans) p.customGlans = deriveGlans(p.customSkin);
+}
+
+function toneFor(p) {
+  const skinHex = TONE_PRESETS[p.skinTone] || p.customSkin;
+  const glansHex = p.autoGlans ? deriveGlans(skinHex) : p.customGlans;
+  return {
+    skin: new THREE.Color(skinHex),
+    glans: new THREE.Color(glansHex),
+    vein: (SKIN_TONES[p.skinTone] || SKIN_TONES.s).vein,
+    blendMode: C(p.customBlend, 0, 1),
+  };
+}
+
+// port of the site's _applyActorAnatomy
+function applyEntity(ent) {
+  const p = ent.p, t = p.arousal;
+  const lerp = (a, b) => a + (b - a) * t;
+
+  const lengthMm = lerp(p.flaccidLength, p.erectLength);
+  const girthMm = lerp(p.flaccidGirth, p.erectGirth);
+  const diamMm = girthMm / Math.PI;
+  const xheadFactor = C(lerp(p.flaccidXhead, p.erectXhead) / 100, 0.7, 1.3);
+  const yheadFactor = C(lerp(p.flaccidYhead, p.erectYhead) / 100, 0.7, 1.3);
+  const rScale = girthMm / meta.restGirthMm;
+
+  const restShaftM = meta.restShaftLengthMm / 1000;
+  const restGlansM = meta.restGlansLengthMm / 1000;
+  const curLenM = lengthMm / 1000;
+  const minShaftM = 0.0065;
+  const maxGlansM = Math.max(0.006, curLenM - minShaftM);
+  const nominalGlansM = Math.min(restGlansM * Math.pow(rScale, 0.55), maxGlansM / 1.1);
+  const glansM = C(nominalGlansM * yheadFactor, Math.min(0.006, maxGlansM), maxGlansM);
+  const shaftM = Math.max(minShaftM, curLenM - glansM);
+  const rootR = Math.min(0.022, Math.max(0.008, shaftM * 0.45));
+  const glansAx = glansM / restGlansM;
+  const shaftAx = Math.max(0.005, (shaftM - 0.25 * rootR) / (restShaftM - 0.25 * rootR));
+
+  const smoothT = t * t * (3 - 2 * t);
+  const phys = S.physics ? 1 : 0;
+  const bUser = C(p.ballsScale / 100, 0.6, 2.0);
+  const lenScale = C(curLenM / 0.09, 1.0, 1.15);
+  const flaccidArchM = (0.056 + 0.018 * Math.max(0, bUser - 1) + 0.55 * Math.max(0, (diamMm * 0.5 - 15) / 1000)) * lenScale;
+
+  const w = ent.mats.warpUniforms;
+  w.uRScale.value = rScale;
+  w.uHeadX.value = xheadFactor;
+  w.uShaftAx.value = shaftAx;
+  w.uGlansAx.value = glansAx;
+  w.uTotalLenM.value = curLenM;
+  w.uSmoothArousal.value = smoothT;
+  w.uErectRad.value = THREE.MathUtils.degToRad(p.angleDeg);
+  w.uLatCurveRad.value = THREE.MathUtils.degToRad(p.curveLatDeg);
+  w.uVertCurveRad.value = THREE.MathUtils.degToRad(p.curveVertDeg);
+  w.uPhysics.value = phys;
+  w.uFlaccidArchM.value = flaccidArchM;
+  w.uTaper.value = C(lerp(p.flaccidTaper, p.erectTaper) / 100, -0.45, 0.45);
+  w.uRootR.value = rootR;
+
+  const ballScale = bUser * C(0.92 + 0.15 * (rScale - 1), 0.8, 1.18);
+  const bh = C(p.ballsHeight, -150, 100);
+  const offY = phys * (-0.004 * (1 - smoothT) + 0.004 * smoothT) + (bh > 0 ? (bh / 100) * 0.01 : 0);
+  for (const name of ['DEFballsL', 'DEFballsR']) {
+    const b = ent.bones[name];
+    if (!b?.userData.restPos) continue;
+    const r = b.userData.restPos;
+    b.position.set(r.x * (0.72 + 0.28 * bUser), r.y * (0.85 + 0.15 * bUser) + offY, r.z);
+    b.scale.setScalar(ballScale);
+  }
+
+  const circ = C(p.circumcised, 0, 1);
+  const f01 = C(lerp(p.flaccidForeskinPct, p.erectForeskinPct) * (1 - circ) / 100, 0, 1);
+  const dict = ent.mesh.morphTargetDictionary, inf = ent.mesh.morphTargetInfluences;
+  ['fs_20', 'fs_40', 'fs_60', 'fs_80', 'fs_100'].forEach((k, i) => { if (k in dict) inf[dict[k]] = C((f01 - i * 0.2) / 0.2, 0, 1); });
+  if ('circumcised' in dict) inf[dict.circumcised] = circ;
+  if ('shaft_skin' in dict) inf[dict.shaft_skin] = C((shaftAx - 1.05) * 0.45, 0, 0.65) * smoothT;
+  if ('balls_low' in dict) inf[dict.balls_low] = bh < 0 ? C(-bh / 150, 0, 1) : 0;
+  if ('balls_high' in dict) inf[dict.balls_high] = 0;
+
+  const u = ent.mats.skinUniforms, tone = toneFor(p);
+  u.uSkinColor.value.copy(tone.skin);
+  u.uGlansColor.value.copy(tone.glans);
+  u.uVeinColor.value.copy(tone.vein);
+  u.uRecolorMix.value = tone.blendMode;
+  u.uCircumcised.value = circ;
+  const vN = C(p.veins / 100, 0, 1);
+  u.uVeins.value = vN * (0.35 + 0.65 * smoothT);
+  u.uVeinNormStrength.value = (0.1 + 2.5 * vN + 3.4 * vN * vN) * (0.45 + 0.55 * smoothT);
+  u.uGlansDetailStrength.value = 0.25 + 2.4 * 0.75;
+  const sm = ent.mats.skinMaterial;
+  sm.normalScale.set(0.5 + 1.75 * vN, 0.5 + 1.75 * vN);
+  sm.clearcoat = (0.06 + 0.08 * smoothT) * (1 - 0.55 * circ);
+
+  // rough extents for layout (the warp happens on the GPU, so no bounding box)
+  const ballR = 38 * ballScale;
+  const hang = phys * (1 - smoothT) * lengthMm;
+  ent.metrics = {
+    lengthMm, girthMm, diamMm,
+    halfWidth: Math.max(diamMm / 2, ballR * 1.15) + Math.abs(Math.sin(THREE.MathUtils.degToRad(p.curveLatDeg))) * lengthMm * 0.5 * smoothT,
+    top: diamMm / 2 + phys * smoothT * Math.max(0, Math.sin(THREE.MathUtils.degToRad(p.angleDeg + p.curveVertDeg))) * lengthMm,
+    bottom: Math.max(ballR * 1.6 + Math.max(0, -bh) * 0.3, hang + diamMm / 2),
+  };
+}
+
+function applyAll() { entities.forEach(applyEntity); layout(); }
+
+// ---------- layout ----------
+function layout() {
+  const n = entities.length;
+  entities.forEach((e, i) => {
+    const overlay = S.layout === 'overlay';
+    const ghost = e.p.ghost || (overlay && i !== S.selected);
+    e.mesh.material = ghost ? e.mats.ghostMaterial : (S.toon ? e.mats.toonMaterial : e.mats.skinMaterial);
+    e.outlineMesh.visible = S.toon && !ghost && S.toonOutline > 0;
+    // self-shadow speckle breaks up the flat cel bands, so toon only casts shadows
+    e.mesh.receiveShadow = !S.toon;
+    e.mesh.castShadow = !ghost;
+    e.mesh.renderOrder = ghost ? 2 : 0;
+    e.mats.ghostMaterial.depthTest = !(overlay && S.ghostsOnTop);
+    e.tagEl.textContent = e.name;
+    e.tagEl.classList.toggle('sel', i === S.selected);
+    e.tag.visible = S.labels;
+    // in overlay, fan the labels out so they don't sit on top of each other
+    e.tag.position.set(0, e.metrics.top + 28 + (overlay ? i * 22 : 0), 0);
+  });
+
+  if (S.layout === 'side') {
+    const widths = entities.map((e) => e.metrics.halfWidth * 2);
+    const total = widths.reduce((a, b) => a + b, 0) + S.gap * (n - 1);
+    let x = -total / 2;
+    entities.forEach((e, i) => { e.root.position.set(x + widths[i] / 2, 0, 0); x += widths[i] + S.gap; });
+  } else if (S.layout === 'stack') {
+    // first entity at the bottom, each next one stacked above it
+    let y = 0;
+    entities.forEach((e, i) => {
+      if (i > 0) y += entities[i - 1].metrics.top + e.metrics.bottom + S.gap;
+      e.root.position.set(0, y, 0);
+    });
+    // keep the whole stack above the floor
+    const lift = Math.max(0, entities[0].metrics.bottom - 300);
+    entities.forEach((e) => { e.root.position.y += lift; });
+  } else {
+    entities.forEach((e) => e.root.position.set(0, 0, 0));
+  }
+  updateRuler();
+  updateHud();
+}
+
+// ---------- length ruler grid ----------
+// A vertical panel in the Y/Z plane (Z = length axis, 0 = shaft base), placed on the far side
+// of the entities from the camera, with unit labels along the bottom and a length bar per entity.
+const ruler = { group: new THREE.Group(), static: new THREE.Group(), markers: new THREE.Group(), sig: '', xNear: 0, xFar: 0 };
+ruler.group.add(ruler.static, ruler.markers);
+scene.add(ruler.group);
+const rulerMats = {
+  panel: new THREE.MeshBasicMaterial({ color: 0x1e2533, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }),
+  minor: new THREE.LineBasicMaterial({ color: 0x3b4658, transparent: true, opacity: 0.55 }),
+  major: new THREE.LineBasicMaterial({ color: 0x8796ab, transparent: true, opacity: 0.9 }),
+  zero: new THREE.LineBasicMaterial({ color: 0x38bdf8 }),
+};
+
+function disposeGroup(g) {
+  for (const c of [...g.children]) {
+    g.remove(c);
+    if (c.isCSS2DObject) c.element.remove();
+    c.geometry?.dispose();
+    if (c.material && !Object.values(rulerMats).includes(c.material)) c.material.dispose();
+  }
+}
+
+function lineSegs(points, mat) {
+  return new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points), mat);
+}
+
+function updateRuler() {
+  ruler.group.visible = S.grid && entities.length > 0;
+  if (!ruler.group.visible) { ruler.sig = ''; disposeGroup(ruler.static); disposeGroup(ruler.markers); return; }
+
+  const inch = S.gridUnit === 'in';
+  const major = inch ? 2 * 25.4 : 50;   // 2" or 5 cm
+  const minor = inch ? 0.5 * 25.4 : 10; // ½" or 1 cm
+
+  // extents of all entities
+  let maxLen = 0, yMin = Infinity, yMax = -Infinity, xMin = Infinity, xMax = -Infinity, zMinPos = Infinity;
+  for (const e of entities) {
+    const p = e.root.position, m = e.metrics;
+    maxLen = Math.max(maxLen, p.z + m.lengthMm);
+    zMinPos = Math.min(zMinPos, p.z);
+    yMin = Math.min(yMin, p.y - m.bottom);
+    yMax = Math.max(yMax, p.y + m.top);
+    xMin = Math.min(xMin, p.x - m.halfWidth);
+    xMax = Math.max(xMax, p.x + m.halfWidth);
+  }
+  const markerRows = S.gridMarkers ? entities.length : 0;
+  const z0 = Math.min(0, Math.floor(zMinPos / major) * major);
+  const z1 = Math.max(6 * 25.4, Math.ceil((maxLen + 10) / major) * major);
+  const y0 = Math.floor((yMin - 10) / minor) * minor;
+  const y1 = Math.ceil((yMax + 20 + markerRows * 14) / minor) * minor;
+  ruler.xNear = xMin - 40; ruler.xFar = xMax + 40;
+  ruler.y1 = y1;
+
+  const sig = [S.gridUnit, z0, z1, y0, y1].join('|');
+  if (sig !== ruler.sig) {
+    ruler.sig = sig;
+    disposeGroup(ruler.static);
+
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(z1 - z0 + minor * 2, y1 - y0), rulerMats.panel);
+    panel.rotation.y = Math.PI / 2;
+    panel.position.set(0.5, (y0 + y1) / 2, (z0 + z1) / 2);
+    panel.renderOrder = -1;
+    ruler.static.add(panel);
+
+    const minorPts = [], majorPts = [];
+    const nMinor = Math.round((z1 - z0) / minor);
+    for (let i = 0; i <= nMinor; i++) {
+      const z = z0 + i * minor;
+      const isMajor = Math.abs(((z % major) + major) % major) < 0.01 || Math.abs((((z % major) + major) % major) - major) < 0.01;
+      (isMajor && Math.abs(z) > 0.01 ? majorPts : minorPts).push(new THREE.Vector3(0, y0, z), new THREE.Vector3(0, y1, z));
+    }
+    for (let y = y0; y <= y1 + 0.01; y += minor) minorPts.push(new THREE.Vector3(0, y, z0), new THREE.Vector3(0, y, z1));
+    ruler.static.add(lineSegs(minorPts, rulerMats.minor));
+    ruler.static.add(lineSegs(majorPts, rulerMats.major));
+    ruler.static.add(lineSegs([new THREE.Vector3(0, y0, 0), new THREE.Vector3(0, y1, 0)], rulerMats.zero));
+
+    // unit pills along the bottom
+    for (let z = Math.ceil(z0 / major) * major; z <= z1 + 0.01; z += major) {
+      const el = document.createElement('div');
+      const v = Math.round(z / (inch ? 25.4 : 10));
+      el.className = 'ruler-tag' + (v === 0 ? ' zero' : '');
+      el.textContent = v === 0 ? (inch ? '0 in' : '0 cm') : (inch ? `${v}"` : `${v}`);
+      const tag = new CSS2DObject(el);
+      tag.position.set(0, y0 - 14, z);
+      ruler.static.add(tag);
+    }
+  }
+
+  // per-entity length bars (rebuilt every time: they follow arousal)
+  disposeGroup(ruler.markers);
+  if (S.gridMarkers) {
+    entities.forEach((e, i) => {
+      const y = y1 - 10 - i * 14;
+      const zs = e.root.position.z, ze = zs + e.metrics.lengthMm, t = 5;
+      const mat = new THREE.LineBasicMaterial({ color: e.color });
+      ruler.markers.add(lineSegs([
+        new THREE.Vector3(0, y, zs), new THREE.Vector3(0, y, ze),
+        new THREE.Vector3(0, y - t, zs), new THREE.Vector3(0, y + t, zs),
+        new THREE.Vector3(0, y - t, ze), new THREE.Vector3(0, y + t, ze),
+      ], mat));
+    });
+  }
+  placeRuler();
+}
+
+// keep the panel on the side of the entities away from the camera
+function placeRuler() {
+  if (!ruler.group.visible) return;
+  ruler.group.position.x = camera.position.x > controls.target.x ? ruler.xNear : ruler.xFar;
+}
+
+function frameAll() {
+  const box = new THREE.Box3();
+  entities.forEach((e) => {
+    const p = e.root.position, m = e.metrics;
+    box.expandByPoint(new THREE.Vector3(p.x - m.halfWidth, p.y - m.bottom, p.z - 20));
+    box.expandByPoint(new THREE.Vector3(p.x + m.halfWidth, p.y + m.top, p.z + m.lengthMm));
+  });
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  // usable width excludes the control panel on the right
+  const usableAspect = Math.max(0.5, (innerWidth - 310) / innerHeight);
+  const dir = camera.position.clone().sub(controls.target).normalize();
+  const right = new THREE.Vector3().crossVectors(camera.up, dir).normalize();
+
+  if (camera.isOrthographicCamera) {
+    // fit the box as seen along the view direction
+    const up = new THREE.Vector3().crossVectors(dir, right).normalize();
+    let hw = 0, hh = 0;
+    for (const cx of [box.min.x, box.max.x]) for (const cy of [box.min.y, box.max.y]) for (const cz of [box.min.z, box.max.z]) {
+      const d = new THREE.Vector3(cx, cy, cz).sub(center);
+      hw = Math.max(hw, Math.abs(d.dot(right)));
+      hh = Math.max(hh, Math.abs(d.dot(up)));
+    }
+    orthoHalfH = Math.max(hh + 30, (hw + 30) / usableAspect);
+    camera.zoom = 1;
+    updateOrthoFrustum();
+    const panelShift = orthoHalfH * (innerWidth / innerHeight) * (310 / innerWidth);
+    controls.target.copy(center).addScaledVector(right, panelShift);
+    camera.position.copy(controls.target).addScaledVector(dir, 3000);
+    return;
+  }
+
+  const radius = size.length() * 0.5 + 20;
+  const vFov = THREE.MathUtils.degToRad(camera.fov);
+  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * usableAspect);
+  const dist = radius / Math.sin(Math.min(vFov, hFov) / 2);
+  // shift the target right so the scene centres in the area left of the panel
+  const fullHalfW = dist * Math.tan(vFov / 2) * camera.aspect; // half the visible width at the target
+  const panelShift = fullHalfW * (310 / innerWidth);
+  controls.target.copy(center).addScaledVector(right, panelShift);
+  camera.position.copy(controls.target).addScaledVector(dir, dist);
+}
+
+const VIEWS = ['3/4', 'Front', 'Side', 'Side orthographic', 'Top'];
+function setView(v) {
+  const dirs = { '3/4': [0.45, 0.2, 0.87], Front: [0, 0, 1], Side: [-1, 0, 0], 'Side orthographic': [-1, 0, 0], Top: [0, 1, 0.001] };
+  const next = v === 'Side orthographic' ? orthoCamera : perspCamera;
+  const dist = Math.max(300, camera.position.distanceTo(controls.target));
+  if (next !== camera) {
+    camera = next;
+    controls.object = camera;
+  }
+  camera.position.copy(controls.target).addScaledVector(new THREE.Vector3(...dirs[v]).normalize(), dist);
+  camera.lookAt(controls.target);
+  if (camera.isOrthographicCamera) frameAll(); // ortho needs its frustum sized to the scene
+}
+
+function updateHud() {
+  const cm = (mm) => (mm / 10).toFixed(1);
+  const inch = (mm) => (mm / 25.4).toFixed(2);
+  hud.innerHTML = `<table><tr><th></th><th>arousal</th><th>length</th><th>girth</th></tr>` +
+    entities.map((e, i) => `<tr class="${i === S.selected ? 'sel' : ''}"><td><span class="dot" style="background:${e.color}"></span>${e.name}</td>` +
+      `<td>${Math.round(e.p.arousal * 100)}%</td><td>${cm(e.metrics.lengthMm)} cm · ${inch(e.metrics.lengthMm)}″</td>` +
+      `<td>${cm(e.metrics.girthMm)} cm · ${inch(e.metrics.girthMm)}″</td></tr>`).join('') + `</table>`;
+}
+
+// ---------- GUI ----------
+const gui = new GUI({ title: 'Controls', width: 300 });
+let entFolder = null, selCtl = null;
+const actions = {
+  add() { addEntity({ ...entities[S.selected]?.p, ghost: false }); select(entities.length - 1); refit(); },
+  addDefault() { addEntity(); select(entities.length - 1); refit(); },
+  remove() { removeEntity(S.selected); select(S.selected); refit(); },
+  moveUp() { moveEntity(S.selected, 1); },
+  moveDown() { moveEntity(S.selected, -1); },
+  frame: frameAll,
+  view: '3/4',
+};
+function refit() { layout(); frameAll(); }
+
+// reorder: swaps the entity with its neighbour; it keeps its colour and settings and stays selected
+function moveEntity(idx, dir) {
+  const to = idx + dir;
+  if (to < 0 || to >= entities.length) return;
+  [entities[idx], entities[to]] = [entities[to], entities[idx]];
+  select(to);
+  refit();
+}
+
+// ---------- save / load ----------
+const SAVE_VERSION = 1;
+const STRING_PREFIX = 'SC1:';
+const SCENE_KEYS = ['layout', 'gap', 'physics', 'labels', 'ghostsOnTop', 'grid', 'gridUnit', 'gridMarkers', 'toon', 'toonStyle', 'toonSteps', 'toonOutline', 'toonRim', 'toonSaturation', 'toonSpec', 'toonSpecSize', 'toonSmooth', 'toonShadow', 'toonTexSoft', 'toonNormAmt', 'toonRimWidth', 'toonFlatten', 'toonBright', 'toonShadowDepth'];
+
+function serialize() {
+  return {
+    app: 'size-comparator-demo',
+    version: SAVE_VERSION,
+    scene: { ...Object.fromEntries(SCENE_KEYS.map((k) => [k, S[k]])), view: actions.view, selected: S.selected },
+    camera: {
+      position: camera.position.toArray().map((n) => +n.toFixed(2)),
+      target: controls.target.toArray().map((n) => +n.toFixed(2)),
+      zoom: +camera.zoom.toFixed(4),
+      orthoHalfH: +orthoHalfH.toFixed(2),
+    },
+    entities: entities.map((e) => ({ name: e.name, params: { ...e.p } })),
+  };
+}
+
+// keep only known keys, with the same type as the default
+function sanitizeParams(src = {}) {
+  const out = {};
+  for (const [k, def] of Object.entries(DEFAULTS)) {
+    const v = src[k];
+    if (typeof def === 'number' && Number.isFinite(Number(v))) out[k] = Number(v);
+    else if (typeof def === 'boolean' && typeof v === 'boolean') out[k] = v;
+    else if (typeof def === 'string' && typeof v === 'string') {
+      if (k === 'skinTone' ? (v in SKIN_TONES || v === 'custom') : k.startsWith('custom') ? HEX_RE.test(v) : true) out[k] = v;
+    }
+  }
+  return out;
+}
+
+function loadState(data) {
+  if (!data || !Array.isArray(data.entities) || data.entities.length === 0) throw new Error('No entities in save data');
+  // clear
+  for (const e of entities.splice(0)) {
+    scene.remove(e.root);
+    e.tag.element.remove();
+    Object.values(e.mats).forEach((m) => m?.isMaterial && m.dispose());
+  }
+  // scene settings
+  const sc = data.scene || {};
+  if (['side', 'stack', 'overlay'].includes(sc.layout)) S.layout = sc.layout;
+  if (Number.isFinite(sc.gap)) S.gap = C(sc.gap, 0, 200);
+  for (const k of ['physics', 'labels', 'ghostsOnTop', 'grid', 'gridMarkers', 'toon']) if (typeof sc[k] === 'boolean') S[k] = sc[k];
+  for (const [k, lo, hi] of [['toonSteps', 2, 6], ['toonOutline', 0, 5], ['toonRim', 0, 1], ['toonSaturation', 0, 2], ['toonSpec', 0, 1], ['toonSpecSize', 0, 1], ['toonSmooth', 0, 1], ['toonTexSoft', 0, 5], ['toonNormAmt', 0, 1.5], ['toonRimWidth', 0.05, 0.8], ['toonFlatten', 0, 1], ['toonBright', 0.5, 2], ['toonShadowDepth', 0, 1]]) if (Number.isFinite(sc[k])) S[k] = C(sc[k], lo, hi);
+  if (['soft', 'cel'].includes(sc.toonStyle)) S.toonStyle = sc.toonStyle;
+  for (const k of ['toonShadow']) if (/^#[0-9a-f]{6}$/i.test(sc[k] ?? '')) S[k] = sc[k];
+  updateToonGradient();
+  if (['in', 'cm'].includes(sc.gridUnit)) S.gridUnit = sc.gridUnit;
+  if (VIEWS.includes(sc.view)) actions.view = sc.view;
+  // entities
+  data.entities.forEach((d, i) => addEntity(sanitizeParams(d.params), String(d.name || `Entity ${i + 1}`).slice(0, 40)));
+  nameCounter = entities.length;
+  select(Number.isInteger(sc.selected) ? sc.selected : 0);
+  // camera (switches perspective / orthographic to match the saved view)
+  setView(actions.view);
+  const cam = data.camera;
+  if (cam?.position?.length === 3 && cam?.target?.length === 3) {
+    camera.position.fromArray(cam.position.map(Number));
+    controls.target.fromArray(cam.target.map(Number));
+    if (Number.isFinite(cam.zoom)) { camera.zoom = C(cam.zoom, 0.05, 50); camera.updateProjectionMatrix(); }
+    if (Number.isFinite(cam.orthoHalfH)) { orthoHalfH = C(cam.orthoHalfH, 10, 20000); updateOrthoFrustum(); }
+  } else frameAll();
+  gui.controllersRecursive().forEach((c) => c.updateDisplay());
+}
+
+// compact string: deflate + base64url
+const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64url = (str) => Uint8Array.from(atob(str.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+async function pipe(bytes, stream) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()); }
+
+async function toShareString() {
+  const json = new TextEncoder().encode(JSON.stringify(serialize()));
+  return STRING_PREFIX + b64url(await pipe(json, new CompressionStream('deflate-raw')));
+}
+async function fromShareString(str) {
+  str = str.trim();
+  if (str.startsWith('{')) return JSON.parse(str); // raw JSON pasted
+  if (!str.startsWith(STRING_PREFIX)) throw new Error('Not a save string (should start with ' + STRING_PREFIX + ')');
+  const bytes = await pipe(unb64url(str.slice(STRING_PREFIX.length)), new DecompressionStream('deflate-raw'));
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+function toast(msg, bad = false) {
+  let el = document.getElementById('toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'toast';
+    Object.assign(el.style, { position: 'fixed', top: '12px', left: '50%', transform: 'translateX(-50%)', padding: '6px 14px', borderRadius: '6px', background: '#1e293b', zIndex: 10, transition: 'opacity .3s' });
+    document.body.appendChild(el);
+  }
+  el.textContent = msg;
+  el.style.color = bad ? '#f87171' : '#86efac';
+  el.style.opacity = '1';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.opacity = '0'; }, 2500);
+}
+
+const fileInput = Object.assign(document.createElement('input'), { type: 'file', accept: '.json,application/json' });
+fileInput.addEventListener('change', async () => {
+  const f = fileInput.files[0];
+  fileInput.value = '';
+  if (!f) return;
+  try { loadState(JSON.parse(await f.text())); toast(`Loaded ${f.name}`); } catch (e) { toast('Load failed: ' + e.message, true); }
+});
+
+const saveIO = {
+  string: '',
+  download() {
+    const blob = new Blob([JSON.stringify(serialize(), null, 2)], { type: 'application/json' });
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `size-comparator-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
+  loadFile() { fileInput.click(); },
+  async copyString() {
+    saveIO.string = await toShareString();
+    saveIO._ctl?.updateDisplay();
+    try { await navigator.clipboard.writeText(saveIO.string); toast(`Copied (${saveIO.string.length} chars)`); }
+    catch { toast('Clipboard blocked: copy it from the field', true); }
+  },
+  async applyString() {
+    try { loadState(await fromShareString(saveIO.string)); toast('Loaded from string'); }
+    catch (e) { toast('Bad string: ' + e.message, true); }
+  },
+};
+
+function buildSceneGui() {
+  const sv = gui.addFolder('Save / Load');
+  sv.add(saveIO, 'download').name('⬇ Download JSON');
+  sv.add(saveIO, 'loadFile').name('⬆ Load JSON file');
+  sv.add(saveIO, 'copyString').name('⧉ Copy save string');
+  saveIO._ctl = sv.add(saveIO, 'string').name('String (paste here)');
+  // pasting a string loads it straight away
+  saveIO._ctl.domElement.querySelector('input').addEventListener('paste', (e) => {
+    const text = e.clipboardData?.getData('text');
+    if (!text) return;
+    e.preventDefault();
+    saveIO.string = text.trim();
+    saveIO._ctl.updateDisplay();
+    saveIO.applyString();
+  });
+  sv.add(saveIO, 'applyString').name('↻ Load from string');
+  sv.close();
+
+  const sc = gui.addFolder('Scene');
+  sc.add(S, 'layout', { 'Side by side': 'side', 'Stacked (one above the other)': 'stack', 'Overlay (superimposed)': 'overlay' })
+    .name('Layout').onChange(refit);
+  sc.add(S, 'gap', 0, 200, 1).name('Gap (mm)').onChange(layout);
+  sc.add(S, 'physics').name('Physics (droop / angle)').onChange(applyAll);
+  sc.add(S, 'animate').name('Animate arousal (all)');
+  sc.add(S, 'labels').name('Show labels').onChange(layout);
+  sc.add(S, 'ghostsOnTop').name('Overlay: ghosts on top').onChange(layout);
+  sc.add(S, 'grid').name('Length grid').onChange(layout);
+  sc.add(S, 'gridUnit', { Inches: 'in', Centimetres: 'cm' }).name('Grid units').onChange(layout);
+  sc.add(S, 'gridMarkers').name('Grid length bars').onChange(layout);
+
+  const an = gui.addFolder('Anime shader');
+  an.add(S, 'toon').name('Enable').onChange(layout);
+  const tu = () => { updateToonGradient(); layout(); };
+  an.add(S, 'toonBright', 0.5, 2, 0.01).name('Brightness').onChange(tu);
+  an.add(S, 'toonShadowDepth', 0, 1, 0.01).name('Shadow depth (soft)').onChange(tu);
+  an.add(S, 'toonStyle', { 'Soft (painted)': 'soft', 'Cel (hard bands)': 'cel' }).name('Style').onChange((v) => {
+    Object.assign(S, TOON_PRESETS[v]);
+    an.controllersRecursive().forEach((c) => c.updateDisplay());
+    tu();
+  });
+  an.add(S, 'toonSpec', 0, 1, 0.01).name('Highlight').onChange(tu);
+  an.add(S, 'toonSpecSize', 0, 1, 0.01).name('Highlight size').onChange(tu);
+  an.addColor(S, 'toonShadow').name('Shadow tint (soft)').onChange(tu);
+  an.add(S, 'toonSmooth', 0, 1, 0.01).name('Smooth bumps (soft)').onChange(tu);
+  an.add(S, 'toonTexSoft', 0, 5, 0.1).name('Texture softness').onChange(tu);
+  an.add(S, 'toonFlatten', 0, 1, 0.01).name('Flatten baked shading').onChange(tu);
+  an.add(S, 'toonNormAmt', 0, 1.5, 0.01).name('Normal-map detail').onChange(tu);
+  an.add(S, 'toonSteps', 2, 6, 1).name('Light bands (cel)').onChange(tu);
+  an.add(S, 'toonOutline', 0, 5, 0.1).name('Outline (mm)').onChange(tu);
+  an.add(S, 'toonRim', 0, 1, 0.01).name('Rim / reflected light').onChange(tu);
+  an.add(S, 'toonRimWidth', 0.05, 0.8, 0.01).name('Reflected-light width (soft)').onChange(tu);
+  an.add(S, 'toonSaturation', 0, 2, 0.01).name('Saturation').onChange(tu);
+  an.close();
+  sc.add(actions, 'view', VIEWS).name('Camera').onChange(setView);
+  sc.add(actions, 'frame').name('Frame all');
+
+  const en = gui.addFolder('Entities');
+  en.add(actions, 'add').name('＋ Duplicate selected');
+  en.add(actions, 'addDefault').name('＋ Add default');
+  en.add(actions, 'remove').name('－ Remove selected');
+  en.add(actions, 'moveUp').name('▲ Move up');
+  en.add(actions, 'moveDown').name('▼ Move down');
+  selCtl = en.add(S, 'selected', {}).name('Selected').onChange((v) => select(Number(v)));
+
+}
+
+function select(idx) {
+  S.selected = C(idx, 0, entities.length - 1);
+  const opts = Object.fromEntries(entities.map((e, i) => [e.name, i]));
+  selCtl = selCtl.options(opts).name('Selected').onChange((v) => select(Number(v)));
+  selCtl.updateDisplay();
+  buildEntityGui();
+  layout();
+}
+
+function buildEntityGui() {
+  entFolder?.destroy();
+  const ent = entities[S.selected];
+  if (!ent) return;
+  const p = ent.p;
+  entFolder = gui.addFolder(`Edit: ${ent.name}`);
+  entFolder.domElement.querySelector('.lil-title, .title')?.style.setProperty('color', ent.color);
+  const on = (c) => c.onChange(() => { applyEntity(ent); layout(); });
+
+  entFolder.add(ent, 'name').name('Name').onFinishChange(() => select(S.selected));
+  ent._arousalCtl = on(entFolder.add(p, 'arousal', 0, 1, 0.001).name('Arousal (0 flaccid → 1 erect)'));
+  on(entFolder.add(p, 'ghost').name('X-ray ghost material'));
+
+  const er = entFolder.addFolder('Erect');
+  on(er.add(p, 'erectLength', 30, 305, 1).name('Length (mm)'));
+  on(er.add(p, 'erectGirth', 50, 230, 1).name('Girth (mm)'));
+  on(er.add(p, 'erectXhead', 70, 130, 1).name('Glans width %'));
+  on(er.add(p, 'erectYhead', 70, 130, 1).name('Glans length %'));
+  on(er.add(p, 'erectForeskinPct', 0, 100, 1).name('Foreskin %'));
+  on(er.add(p, 'erectTaper', -45, 45, 1).name('Taper %'));
+
+  const fl = entFolder.addFolder('Flaccid');
+  on(fl.add(p, 'flaccidLength', 20, 250, 1).name('Length (mm)'));
+  on(fl.add(p, 'flaccidGirth', 40, 200, 1).name('Girth (mm)'));
+  on(fl.add(p, 'flaccidXhead', 70, 130, 1).name('Glans width %'));
+  on(fl.add(p, 'flaccidYhead', 70, 130, 1).name('Glans length %'));
+  on(fl.add(p, 'flaccidForeskinPct', 0, 100, 1).name('Foreskin %'));
+  on(fl.add(p, 'flaccidTaper', -45, 45, 1).name('Taper %'));
+  fl.close();
+
+  const sh = entFolder.addFolder('Shape');
+  on(sh.add(p, 'angleDeg', -60, 80, 1).name('Erection angle °'));
+  on(sh.add(p, 'curveVertDeg', -45, 45, 1).name('Curve up/down °'));
+  on(sh.add(p, 'curveLatDeg', -45, 45, 1).name('Curve left/right °'));
+  on(sh.add(p, 'circumcised', 0, 1, 0.01).name('Circumcised'));
+  on(sh.add(p, 'ballsScale', 60, 200, 1).name('Testicle size %'));
+  on(sh.add(p, 'ballsHeight', -150, 100, 1).name('Testicle height'));
+  sh.close();
+
+  const sk = entFolder.addFolder('Skin');
+  const refresh = () => { applyEntity(ent); layout(); };
+  const toneCtl = sk.add(p, 'skinTone', { Light: 'w', Medium: 's', Dark: 'b', Custom: 'custom' }).name('Tone');
+  toneCtl.onChange((v) => {
+    // a preset fills in the skin colour (and the auto glans); Custom keeps the current colours as a start
+    syncTonePreset(p);
+    sk.controllersRecursive().forEach((c) => c.updateDisplay());
+    refresh();
+  });
+  // touching a custom control switches the tone to Custom
+  const toCustom = () => {
+    if (p.skinTone !== 'custom') { p.skinTone = 'custom'; toneCtl.updateDisplay(); }
+  };
+  let glansCtl;
+  sk.addColor(p, 'customSkin').name('Skin colour').onChange(() => {
+    toCustom();
+    if (p.autoGlans) { p.customGlans = deriveGlans(p.customSkin); glansCtl.updateDisplay(); }
+    refresh();
+  });
+  sk.add(p, 'autoGlans').name('Auto glans colour').onChange((v) => {
+    glansCtl.enable(!v);
+    if (v) { p.customGlans = deriveGlans(p.customSkin); glansCtl.updateDisplay(); }
+    refresh();
+  });
+  glansCtl = sk.addColor(p, 'customGlans').name('Glans colour').onChange(() => { toCustom(); refresh(); });
+  glansCtl.enable(!p.autoGlans);
+  sk.add(p, 'customBlend', 0, 1, 0.01).name('Colour strength').onChange(() => { toCustom(); refresh(); });
+  on(sk.add(p, 'veins', 0, 100, 1).name('Veins %'));
+  sk.close();
+}
+
+// ---------- boot ----------
+try {
+  const [m, mt, vt, gt, gltf] = await Promise.all([
+    fetch('assets/model-meta.json').then((r) => r.json()),
+    dataTex('assets/skin_masks.png'),
+    dataTex('assets/tex/veins_norm_1.webp'),
+    dataTex('assets/tex/glans_norm_1.webp'),
+    new GLTFLoader().loadAsync('assets/penis-lod0.glb'),
+  ]);
+  meta = m; masksTex = mt; veinsTex = vt; glansTex = gt; source = gltf.scene;
+  prepareSource(source);
+
+  addEntity({ erectLength: 132, erectGirth: 115, flaccidLength: 85, flaccidGirth: 92 }, 'Average');
+  addEntity({ erectLength: 175, erectGirth: 135, flaccidLength: 105, flaccidGirth: 105, skinTone: 's', circumcised: 1 }, 'Large');
+  nameCounter = 2;
+  buildSceneGui();
+  select(0);
+  frameAll();
+} catch (e) { fail(e); }
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+let phase = 0;
+renderer.setAnimationLoop(() => {
+  const dt = clock.getDelta();
+  if (S.animate && entities.length) {
+    phase += dt * 0.6;
+    const a = 0.5 - 0.5 * Math.cos(phase);
+    entities.forEach((e) => { e.p.arousal = a; applyEntity(e); });
+    entities[S.selected]?._arousalCtl?.updateDisplay();
+    layout();
+  }
+  controls.update();
+  placeRuler();
+  renderer.render(scene, camera);
+  labelRenderer.render(scene, camera);
+});
+</script>
+</body>
+</html>

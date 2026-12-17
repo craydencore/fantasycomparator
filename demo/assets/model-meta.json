@@ -1,0 +1,24 @@
+{
+  "restTotalLengthMm": 162.95,
+  "restShaftLengthMm": 124.5,
+  "restGlansLengthMm": 38.45,
+  "restWidthXMm": 37.06,
+  "restHeightZMm": 34.88,
+  "restGirthMm": 113.01,
+  "glansCenterYMm": -2.02,
+  "sulcusStartMm": 118.0,
+  "sulcusEndMm": 131.0,
+  "vertexCount": 4943,
+  "triangleCount": 9824,
+  "shapeKeys": [
+    "fs_20",
+    "fs_40",
+    "fs_60",
+    "fs_80",
+    "fs_100",
+    "circumcised",
+    "shaft_skin",
+    "balls_low",
+    "balls_high"
+  ]
+}
