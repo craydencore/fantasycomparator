@@ -36,6 +36,11 @@
     border-radius: 0 0 0 10px; box-shadow: none; padding-bottom: 0; padding-right: env(safe-area-inset-right); }
   body.mobile.landscape .lil-gui.autoPlace:not(.closed) { height: 100%; border-radius: 0; }
   body.mobile.landscape .lil-gui.autoPlace.closed { width: 140px !important; }
+  #sideBtn { position: fixed; z-index: 5; height: 26px; padding: 0 9px; border-radius: 13px; cursor: pointer;
+    background: rgba(15,20,28,.6); border: 1px solid rgba(148,163,184,.3); color: #94a3b8; font: 500 11px system-ui, sans-serif;
+    opacity: .75; transition: opacity .15s, color .15s, border-color .15s; touch-action: manipulation; }
+  #sideBtn:hover { opacity: 1; color: #e2e8f0; border-color: rgba(148,163,184,.6); }
+  #sideBtn.active { color: #7dd3fc; border-color: #38bdf8; opacity: 1; }
   #err { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; color: #f87171; white-space: pre-wrap; padding: 40px; }
 </style>
 <script type="importmap">
@@ -49,6 +54,7 @@
 <body>
 <canvas id="c"></canvas>
 <div id="hud">Loading…</div>
+<button id="sideBtn" type="button" title="Switch to the side orthographic view">Side view</button>
 <div id="err"></div>
 <script type="module">
 import * as THREE from 'three';
@@ -168,6 +174,7 @@ const DEFAULTS = {
 const S = {
   layout: 'side',     // side | stack | overlay
   gap: 50,            // mm between entities
+  constantGap: false, // space entities by their erect size, so drooping doesn't push them apart
   physics: true,
   animate: false,
   labels: true,
@@ -491,6 +498,7 @@ function addEntity(params = {}, name) {
   tagEl.style.borderColor = color;
   tagEl.style.color = color;
   const tag = new CSS2DObject(tagEl);
+  tag.center.set(1, 1); // anchor point = bottom-right corner of the label (default is its centre)
   root.add(tag);
 
   const ent = {
@@ -628,20 +636,38 @@ function applyEntity(ent) {
 
   // rough extents for layout (the warp happens on the GPU, so no bounding box)
   const ballR = 38 * ballScale;
-  const hang = phys * (1 - smoothT) * lengthMm;
+  const extents = (len, diam, st, ballR) => ({
+    halfWidth: Math.max(diam / 2, ballR * 1.15) + Math.abs(Math.sin(THREE.MathUtils.degToRad(p.curveLatDeg))) * len * 0.5 * st,
+    top: diam / 2 + phys * st * Math.max(0, Math.sin(THREE.MathUtils.degToRad(p.angleDeg + p.curveVertDeg))) * len,
+    bottom: Math.max(ballR * 1.6 + Math.max(0, -bh) * 0.3, phys * (1 - st) * len + diam / 2),
+  });
   ent.metrics = {
     lengthMm, girthMm, diamMm,
-    halfWidth: Math.max(diamMm / 2, ballR * 1.15) + Math.abs(Math.sin(THREE.MathUtils.degToRad(p.curveLatDeg))) * lengthMm * 0.5 * smoothT,
-    top: diamMm / 2 + phys * smoothT * Math.max(0, Math.sin(THREE.MathUtils.degToRad(p.angleDeg + p.curveVertDeg))) * lengthMm,
-    bottom: Math.max(ballR * 1.6 + Math.max(0, -bh) * 0.3, hang + diamMm / 2),
+    ...extents(lengthMm, diamMm, smoothT, ballR),
+    // extents when fully erect: used for spacing when "Constant gap" is on, so the
+    // layout doesn't spread apart as entities droop or shrink
+    erect: extents(p.erectLength, p.erectGirth / Math.PI, 1,
+      38 * bUser * C(0.92 + 0.15 * (p.erectGirth / meta.restGirthMm - 1), 0.8, 1.18)),
   };
 }
 
 function applyAll() { entities.forEach(applyEntity); layout(); }
 
 // ---------- layout ----------
+// Entity labels (anchored at their bottom-right corner). Perspective views: just above the entity.
+// Orthographic side view: beside the base, at the entity's own height.
+function placeTags() {
+  const overlay = S.layout === 'overlay';
+  entities.forEach((e, i) => {
+    const fan = overlay ? i * 22 : 0; // in overlay, fan the labels out so they don't sit on top of each other
+    if (camera.isOrthographicCamera) e.tag.position.set(0, -e.metrics.diamMm * 0.25 + fan, -12);
+    else e.tag.position.set(0, e.metrics.top + 8 + fan, 0);
+  });
+}
+
 function layout() {
   const n = entities.length;
+  const space = (e) => (S.constantGap ? e.metrics.erect : e.metrics); // extents used for spacing
   entities.forEach((e, i) => {
     const overlay = S.layout === 'overlay';
     const ghost = e.p.ghost || (overlay && i !== S.selected);
@@ -655,12 +681,11 @@ function layout() {
     e.tagEl.textContent = e.name;
     e.tagEl.classList.toggle('sel', i === S.selected);
     e.tag.visible = S.labels;
-    // in overlay, fan the labels out so they don't sit on top of each other
-    e.tag.position.set(0, e.metrics.top + 28 + (overlay ? i * 22 : 0), 0);
   });
+  placeTags();
 
   if (S.layout === 'side') {
-    const widths = entities.map((e) => e.metrics.halfWidth * 2);
+    const widths = entities.map((e) => space(e).halfWidth * 2);
     const total = widths.reduce((a, b) => a + b, 0) + S.gap * (n - 1);
     let x = -total / 2;
     entities.forEach((e, i) => { e.root.position.set(x + widths[i] / 2, 0, 0); x += widths[i] + S.gap; });
@@ -668,11 +693,11 @@ function layout() {
     // first entity at the bottom, each next one stacked above it
     let y = 0;
     entities.forEach((e, i) => {
-      if (i > 0) y += entities[i - 1].metrics.top + e.metrics.bottom + S.gap;
+      if (i > 0) y += space(entities[i - 1]).top + space(e).bottom + S.gap;
       e.root.position.set(0, y, 0);
     });
     // keep the whole stack above the floor
-    const lift = Math.max(0, entities[0].metrics.bottom - 300);
+    const lift = Math.max(0, space(entities[0]).bottom - 300);
     entities.forEach((e) => { e.root.position.y += lift; });
   } else {
     entities.forEach((e) => e.root.position.set(0, 0, 0));
@@ -846,6 +871,8 @@ function setView(v) {
   }
   camera.position.copy(controls.target).addScaledVector(new THREE.Vector3(...dirs[v]).normalize(), dist);
   camera.lookAt(controls.target);
+  placeTags();
+  document.getElementById('sideBtn')?.classList.toggle('active', v === 'Side orthographic');
   if (camera.isOrthographicCamera) frameAll(); // ortho needs its frustum sized to the scene
 }
 
@@ -908,7 +935,7 @@ const SAVE_VERSION = 1;
 const SHARE_BASE = 'https://craydencore.github.io/fantasycomparator/';
 const SHARE_PARAM = 's';
 const STRING_PREFIX = 'SC1:';
-const SCENE_KEYS = ['layout', 'gap', 'physics', 'labels', 'ghostsOnTop', 'grid', 'gridUnit', 'gridMarkers', 'toon', 'toonStyle', 'toonSteps', 'toonOutline', 'toonRim', 'toonSaturation', 'toonSpec', 'toonSpecSize', 'toonSmooth', 'toonShadow', 'toonTexSoft', 'toonNormAmt', 'toonRimWidth', 'toonFlatten', 'toonBright', 'toonShadowDepth'];
+const SCENE_KEYS = ['layout', 'gap', 'constantGap', 'physics', 'labels', 'ghostsOnTop', 'grid', 'gridUnit', 'gridMarkers', 'toon', 'toonStyle', 'toonSteps', 'toonOutline', 'toonRim', 'toonSaturation', 'toonSpec', 'toonSpecSize', 'toonSmooth', 'toonShadow', 'toonTexSoft', 'toonNormAmt', 'toonRimWidth', 'toonFlatten', 'toonBright', 'toonShadowDepth'];
 
 function serialize() {
   return {
@@ -951,6 +978,7 @@ function loadState(data) {
   const sc = data.scene || {};
   if (['side', 'stack', 'overlay'].includes(sc.layout)) S.layout = sc.layout;
   if (Number.isFinite(sc.gap)) S.gap = C(sc.gap, 0, 200);
+  S.constantGap = sc.constantGap === true; // older saves didn't have it: off
   for (const k of ['physics', 'labels', 'ghostsOnTop', 'grid', 'gridMarkers', 'toon']) if (typeof sc[k] === 'boolean') S[k] = sc[k];
   for (const [k, lo, hi] of [['toonSteps', 2, 6], ['toonOutline', 0, 5], ['toonRim', 0, 1], ['toonSaturation', 0, 2], ['toonSpec', 0, 1], ['toonSpecSize', 0, 1], ['toonSmooth', 0, 1], ['toonTexSoft', 0, 5], ['toonNormAmt', 0, 1.5], ['toonRimWidth', 0.05, 0.8], ['toonFlatten', 0, 1], ['toonBright', 0.5, 2], ['toonShadowDepth', 0, 1]]) if (Number.isFinite(sc[k])) S[k] = C(sc[k], lo, hi);
   if (['soft', 'cel'].includes(sc.toonStyle)) S.toonStyle = sc.toonStyle;
@@ -1001,6 +1029,7 @@ const SC2_SCENE_DEFAULTS = Object.freeze({
   toonSpec: 0.79, toonSpecSize: 0.76, toonSmooth: 0.85, toonShadow: '#e52a39', toonTexSoft: 1.5,
   toonNormAmt: 0.98, toonRimWidth: 0.42, toonFlatten: 0.78, toonBright: 1.98, toonShadowDepth: 0.79,
   view: '3/4', selected: 0,
+  constantGap: false,
 });
 const SC2_ENTITY_CODES = Object.freeze({
   arousal: 'a', ghost: 'b', erectLength: 'c', erectGirth: 'd', flaccidLength: 'e', flaccidGirth: 'f',
@@ -1014,6 +1043,7 @@ const SC2_SCENE_CODES = Object.freeze({
   toon: 'i', toonStyle: 'j', toonSteps: 'k', toonOutline: 'l', toonRim: 'm', toonSaturation: 'n',
   toonSpec: 'o', toonSpecSize: 'p', toonSmooth: 'q', toonShadow: 'r', toonTexSoft: 's', toonNormAmt: 't',
   toonRimWidth: 'u', toonFlatten: 'v', toonBright: 'w', toonShadowDepth: 'x', view: 'y', selected: 'z',
+  constantGap: 'aa',
 });
 const invert = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [v, k]));
 const SC2_ENTITY_KEYS = invert(SC2_ENTITY_CODES);
@@ -1147,6 +1177,7 @@ function buildSceneGui() {
   sc.add(S, 'layout', { 'Side by side': 'side', 'Stacked (one above the other)': 'stack', 'Overlay (superimposed)': 'overlay' })
     .name('Layout').onChange(refit);
   sc.add(S, 'gap', 0, 200, 1).name('Gap (mm)').onChange(layout);
+  sc.add(S, 'constantGap').name('Constant gap (ignore droop)').onChange(refit);
   sc.add(S, 'physics').name('Physics (droop / angle)').onChange(applyAll);
   sc.add(S, 'animate').name('Animate arousal (all)');
   sc.add(S, 'labels').name('Show labels').onChange(layout);
@@ -1301,6 +1332,25 @@ try {
 // ---------- loop ----------
 const clock = new THREE.Clock();
 let phase = 0;
+// ---------- side-ortho quick button ----------
+// Small button in the bottom-right corner of the 3D view: jumps to the Side orthographic view.
+const sideBtn = document.getElementById('sideBtn');
+function placeSideBtn() {
+  const m = isMobile ? 10 : 12; // desktop: left of the control panel
+  sideBtn.style.left = `${viewW - PANEL_W() - sideBtn.offsetWidth - m}px`;
+  sideBtn.style.top = `${viewH - sideBtn.offsetHeight - m}px`;
+}
+function updateSideBtn() { sideBtn.classList.toggle('active', actions.view === 'Side orthographic'); }
+sideBtn.addEventListener('click', () => {
+  actions.view = 'Side orthographic';
+  setView(actions.view);
+  gui.controllersRecursive().forEach((ctl) => ctl.updateDisplay());
+  updateSideBtn();
+});
+addEventListener('resize', placeSideBtn);
+new ResizeObserver(placeSideBtn).observe(canvas);
+placeSideBtn();
+
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
   if (S.animate && entities.length) {
