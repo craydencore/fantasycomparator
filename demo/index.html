@@ -840,6 +840,8 @@ function moveEntity(idx, dir) {
 
 // ---------- save / load ----------
 const SAVE_VERSION = 1;
+const SHARE_BASE = 'https://craydencore.github.io/fantasycomparator/';
+const SHARE_PARAM = 's';
 const STRING_PREFIX = 'SC1:';
 const SCENE_KEYS = ['layout', 'gap', 'physics', 'labels', 'ghostsOnTop', 'grid', 'gridUnit', 'gridMarkers', 'toon', 'toonStyle', 'toonSteps', 'toonOutline', 'toonRim', 'toonSaturation', 'toonSpec', 'toonSpecSize', 'toonSmooth', 'toonShadow', 'toonTexSoft', 'toonNormAmt', 'toonRimWidth', 'toonFlatten', 'toonBright', 'toonShadowDepth'];
 
@@ -956,6 +958,14 @@ const saveIO = {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   },
   loadFile() { fileInput.click(); },
+  // share link: the public page + ?s=<save string>; opening it loads that scene
+  async share() {
+    saveIO.string = await toShareString();
+    saveIO._ctl?.updateDisplay();
+    const url = `${SHARE_BASE}?s=${encodeURIComponent(saveIO.string)}`;
+    try { await navigator.clipboard.writeText(url); toast(`Share link copied (${url.length} chars)`); }
+    catch { prompt('Copy this link:', url); }
+  },
   async copyString() {
     saveIO.string = await toShareString();
     saveIO._ctl?.updateDisplay();
@@ -970,6 +980,7 @@ const saveIO = {
 
 function buildSceneGui() {
   const sv = gui.addFolder('Save / Load');
+  sv.add(saveIO, 'share').name('🔗 Share link');
   sv.add(saveIO, 'download').name('⬇ Download JSON');
   sv.add(saveIO, 'loadFile').name('⬆ Load JSON file');
   sv.add(saveIO, 'copyString').name('⧉ Copy save string');
@@ -1131,6 +1142,14 @@ try {
   buildSceneGui();
   select(0);
   frameAll();
+
+  // opened from a share link? (?s=SC1:...  — #s= also accepted)
+  const shared = new URLSearchParams(location.search).get(SHARE_PARAM)
+    ?? new URLSearchParams(location.hash.slice(1)).get(SHARE_PARAM);
+  if (shared) {
+    try { loadState(await fromShareString(shared)); toast('Loaded shared scene'); }
+    catch (e) { toast('Could not load the shared link: ' + e.message, true); }
+  }
 } catch (e) { fail(e); }
 
 // ---------- loop ----------
