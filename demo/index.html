@@ -914,16 +914,97 @@ const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-'
 const unb64url = (str) => Uint8Array.from(atob(str.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 async function pipe(bytes, stream) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer()); }
 
+// ---------- compact string format (SC2) ----------
+// Only settings that differ from a FROZEN copy of the defaults are stored, under permanent short codes.
+// Rules: these tables are append-only. Never change a code, a frozen default, or reuse a retired code;
+// a new setting gets a new code (2 letters once a–z are used). Changing the live defaults above does
+// not affect SC2 links, because they are decoded against the frozen values here.
+const SC2_PREFIX = 'SC2:';
+const SC2_ENTITY_DEFAULTS = Object.freeze({
+  arousal: 1, ghost: false,
+  erectLength: 152, erectGirth: 122, flaccidLength: 92, flaccidGirth: 96,
+  erectXhead: 100, erectYhead: 100, flaccidXhead: 90, flaccidYhead: 90,
+  erectForeskinPct: 15, flaccidForeskinPct: 100, circumcised: 0,
+  erectTaper: 0, flaccidTaper: 0, angleDeg: 0, curveLatDeg: 0, curveVertDeg: 0,
+  ballsScale: 100, ballsHeight: 0, veins: 65, skinTone: 'w',
+  customSkin: '#f7dbca', customGlans: '#cf7672', autoGlans: true, customBlend: 0.9,
+});
+const SC2_SCENE_DEFAULTS = Object.freeze({
+  layout: 'side', gap: 50, physics: true, labels: true, ghostsOnTop: true,
+  grid: true, gridUnit: 'in', gridMarkers: true,
+  toon: false, toonStyle: 'soft', toonSteps: 6, toonOutline: 0.4, toonRim: 0.26, toonSaturation: 1,
+  toonSpec: 0.79, toonSpecSize: 0.76, toonSmooth: 0.85, toonShadow: '#e52a39', toonTexSoft: 1.5,
+  toonNormAmt: 0.98, toonRimWidth: 0.42, toonFlatten: 0.78, toonBright: 1.98, toonShadowDepth: 0.79,
+  view: '3/4', selected: 0,
+});
+const SC2_ENTITY_CODES = Object.freeze({
+  arousal: 'a', ghost: 'b', erectLength: 'c', erectGirth: 'd', flaccidLength: 'e', flaccidGirth: 'f',
+  erectXhead: 'g', erectYhead: 'h', flaccidXhead: 'i', flaccidYhead: 'j',
+  erectForeskinPct: 'k', flaccidForeskinPct: 'l', circumcised: 'm', erectTaper: 'n', flaccidTaper: 'o',
+  angleDeg: 'p', curveLatDeg: 'q', curveVertDeg: 'r', ballsScale: 's', ballsHeight: 't', veins: 'u',
+  skinTone: 'v', customSkin: 'w', customGlans: 'x', autoGlans: 'y', customBlend: 'z',
+});
+const SC2_SCENE_CODES = Object.freeze({
+  layout: 'a', gap: 'b', physics: 'c', labels: 'd', ghostsOnTop: 'e', grid: 'f', gridUnit: 'g', gridMarkers: 'h',
+  toon: 'i', toonStyle: 'j', toonSteps: 'k', toonOutline: 'l', toonRim: 'm', toonSaturation: 'n',
+  toonSpec: 'o', toonSpecSize: 'p', toonSmooth: 'q', toonShadow: 'r', toonTexSoft: 's', toonNormAmt: 't',
+  toonRimWidth: 'u', toonFlatten: 'v', toonBright: 'w', toonShadowDepth: 'x', view: 'y', selected: 'z',
+});
+const invert = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [v, k]));
+const SC2_ENTITY_KEYS = invert(SC2_ENTITY_CODES);
+const SC2_SCENE_KEYS = invert(SC2_SCENE_CODES);
+const tidy = (v) => (typeof v === 'number' ? +v.toFixed(3) : v);
+
+// full save object (serialize()) -> compact object
+function toCompact(full) {
+  const s = {};
+  for (const [k, code] of Object.entries(SC2_SCENE_CODES)) {
+    const v = tidy(full.scene[k]);
+    if (v !== undefined && v !== SC2_SCENE_DEFAULTS[k]) s[code] = v;
+  }
+  const e = full.entities.map(({ name, params }) => {
+    const p = {};
+    for (const [k, code] of Object.entries(SC2_ENTITY_CODES)) {
+      const v = tidy(params[k]);
+      if (v === undefined || v === SC2_ENTITY_DEFAULTS[k]) continue;
+      if (k === 'customSkin' && params.skinTone in TONE_PRESETS) continue; // comes from the preset
+      if (k === 'customGlans' && params.autoGlans) continue;               // derived from the skin colour
+      p[code] = v;
+    }
+    return Object.keys(p).length ? { n: name, p } : { n: name };
+  });
+  const cam = full.camera;
+  const c = [...cam.position.map(Math.round), ...cam.target.map(Math.round), +cam.zoom.toFixed(3), Math.round(cam.orthoHalfH)];
+  const out = { e, c };
+  if (Object.keys(s).length) out.s = s;
+  return out;
+}
+
+// compact object -> full save object for loadState()
+function fromCompact(o) {
+  const expand = (src, keys) => Object.fromEntries(Object.entries(src || {}).filter(([c]) => c in keys).map(([c, v]) => [keys[c], v]));
+  const c = Array.isArray(o.c) ? o.c.map(Number) : [];
+  return {
+    app: 'size-comparator-demo',
+    version: 2,
+    scene: { ...SC2_SCENE_DEFAULTS, ...expand(o.s, SC2_SCENE_KEYS) },
+    camera: c.length >= 6 ? { position: c.slice(0, 3), target: c.slice(3, 6), zoom: c[6], orthoHalfH: c[7] } : undefined,
+    entities: (Array.isArray(o.e) ? o.e : []).map((e) => ({ name: e.n, params: { ...SC2_ENTITY_DEFAULTS, ...expand(e.p, SC2_ENTITY_KEYS) } })),
+  };
+}
+
 async function toShareString() {
-  const json = new TextEncoder().encode(JSON.stringify(serialize()));
-  return STRING_PREFIX + b64url(await pipe(json, new CompressionStream('deflate-raw')));
+  const json = new TextEncoder().encode(JSON.stringify(toCompact(serialize())));
+  return SC2_PREFIX + b64url(await pipe(json, new CompressionStream('deflate-raw')));
 }
 async function fromShareString(str) {
   str = str.trim();
   if (str.startsWith('{')) return JSON.parse(str); // raw JSON pasted
-  if (!str.startsWith(STRING_PREFIX)) throw new Error('Not a save string (should start with ' + STRING_PREFIX + ')');
-  const bytes = await pipe(unb64url(str.slice(STRING_PREFIX.length)), new DecompressionStream('deflate-raw'));
-  return JSON.parse(new TextDecoder().decode(bytes));
+  const prefix = [SC2_PREFIX, STRING_PREFIX].find((pre) => str.startsWith(pre));
+  if (!prefix) throw new Error(`Not a save string (should start with ${SC2_PREFIX} or ${STRING_PREFIX})`);
+  const bytes = await pipe(unb64url(str.slice(prefix.length)), new DecompressionStream('deflate-raw'));
+  const obj = JSON.parse(new TextDecoder().decode(bytes));
+  return prefix === SC2_PREFIX ? fromCompact(obj) : obj; // SC1 = full JSON
 }
 
 function toast(msg, bad = false) {
