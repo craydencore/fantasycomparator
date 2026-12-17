@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <title>Fantasy comparator</title>
 <style>
   html, body { margin: 0; height: 100%; background: #0f141c; color: #cbd5e1; font: 13px system-ui, sans-serif; overflow: hidden; }
@@ -17,6 +17,25 @@
   .tag.sel { background: rgba(255,255,255,.15); font-weight: 600; }
   .ruler-tag { padding: 1px 9px; border-radius: 7px; background: #0b1018; border: 1px solid #475569; color: #e2e8f0; font: 600 11px system-ui, sans-serif; white-space: nowrap; pointer-events: none; }
   .ruler-tag.zero { border-color: #38bdf8; color: #7dd3fc; }
+  /* ---------- mobile only (body.mobile is set from MOBILE_QUERY in the script) ---------- */
+  body.mobile { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+  body.mobile #c { width: 100%; height: 100%; }
+  body.mobile #hud { left: 6px; top: 6px; bottom: auto; padding: 4px 8px; font-size: 11px; max-width: calc(100vw - 12px); overflow: hidden; }
+  body.mobile #hud td, body.mobile #hud th { padding-right: 6px; }
+  body.mobile #toast { top: auto !important; bottom: calc(var(--sheet, 0px) + 10px); max-width: 90vw; text-align: center; }
+  body.mobile .tag { font-size: 11px; padding: 3px 7px; }
+  /* portrait: controls are a bottom sheet; the 3D view sits above it */
+  body.mobile .lil-gui.autoPlace { --width: 100% !important; width: 100% !important; left: 0; right: 0; top: auto; bottom: 0; max-height: 46vh; max-height: 46dvh;
+    border-radius: 12px 12px 0 0; box-shadow: 0 -4px 18px rgba(0,0,0,.45); padding-bottom: env(safe-area-inset-bottom); }
+  body.mobile .lil-gui.autoPlace > .title { padding: 6px 0; font-size: 14px; text-align: center; }
+  body.mobile .lil-gui.autoPlace { display: flex; flex-direction: column; }
+  body.mobile .lil-gui.autoPlace:not(.closed) { height: 46vh; height: 46dvh; }  /* fixed, so opening folders doesn't move the view */
+  body.mobile .lil-gui.autoPlace > .children { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  /* landscape phones: controls on the right, full height */
+  body.mobile.landscape .lil-gui.autoPlace { --width: 280px !important; width: 280px !important; left: auto; top: 0; bottom: auto; max-height: 100%;
+    border-radius: 0 0 0 10px; box-shadow: none; padding-bottom: 0; padding-right: env(safe-area-inset-right); }
+  body.mobile.landscape .lil-gui.autoPlace:not(.closed) { height: 100%; border-radius: 0; }
+  body.mobile.landscape .lil-gui.autoPlace.closed { width: 140px !important; }
   #err { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; color: #f87171; white-space: pre-wrap; padding: 40px; }
 </style>
 <script type="importmap">
@@ -93,8 +112,32 @@ const grid = new THREE.GridHelper(2400, 240, 0x334155, 0x1e293b); // 1 cell = 1 
 grid.position.set(0, -339, 145);
 scene.add(grid);
 
+// Phones get a different layout; desktop keeps the original one (full-window canvas + 310 px panel on the right).
+const MOBILE_QUERY = matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 500px)');
+let isMobile = MOBILE_QUERY.matches;
+let guiEl = null;             // set once the GUI exists
+let viewW = innerWidth, viewH = innerHeight; // size of the 3D view
+const PANEL_W = () => (isMobile ? 0 : 310);  // width the scene is shifted away from (desktop panel)
+
+// mobile: the canvas only covers the area not taken by the controls
+function measureView() {
+  viewW = innerWidth; viewH = innerHeight;
+  const landscape = innerWidth > innerHeight;
+  document.body.classList.toggle('mobile', isMobile);
+  document.body.classList.toggle('landscape', isMobile && landscape);
+  if (!isMobile || !guiEl) { document.body.style.removeProperty('--sheet'); return; }
+  const r = guiEl.getBoundingClientRect();
+  const open = !guiEl.classList.contains('closed');
+  if (landscape) { if (open) viewW = Math.max(200, Math.round(r.left)); }
+  else viewH = Math.max(160, Math.round(r.top));
+  document.body.style.setProperty('--sheet', `${Math.round(innerHeight - r.top)}px`);
+}
+
 function resize() {
-  const w = innerWidth, h = innerHeight;
+  measureView();
+  const w = viewW, h = viewH;
+  canvas.style.width = isMobile ? `${w}px` : '';
+  canvas.style.height = isMobile ? `${h}px` : '';
   renderer.setSize(w, h, false);
   labelRenderer.setSize(w, h);
   perspCamera.aspect = w / h;
@@ -102,7 +145,7 @@ function resize() {
   updateOrthoFrustum();
 }
 function updateOrthoFrustum() {
-  const aspect = innerWidth / innerHeight;
+  const aspect = viewW / viewH;
   Object.assign(orthoCamera, { left: -orthoHalfH * aspect, right: orthoHalfH * aspect, top: orthoHalfH, bottom: -orthoHalfH });
   orthoCamera.updateProjectionMatrix();
 }
@@ -759,7 +802,7 @@ function frameAll() {
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
   // usable width excludes the control panel on the right
-  const usableAspect = Math.max(0.5, (innerWidth - 310) / innerHeight);
+  const usableAspect = Math.max(0.5, (viewW - PANEL_W()) / viewH);
   const dir = camera.position.clone().sub(controls.target).normalize();
   const right = new THREE.Vector3().crossVectors(camera.up, dir).normalize();
 
@@ -775,7 +818,7 @@ function frameAll() {
     orthoHalfH = Math.max(hh + 30, (hw + 30) / usableAspect);
     camera.zoom = 1;
     updateOrthoFrustum();
-    const panelShift = orthoHalfH * (innerWidth / innerHeight) * (310 / innerWidth);
+    const panelShift = orthoHalfH * (viewW / viewH) * (PANEL_W() / viewW);
     controls.target.copy(center).addScaledVector(right, panelShift);
     camera.position.copy(controls.target).addScaledVector(dir, 3000);
     return;
@@ -787,7 +830,7 @@ function frameAll() {
   const dist = radius / Math.sin(Math.min(vFov, hFov) / 2);
   // shift the target right so the scene centres in the area left of the panel
   const fullHalfW = dist * Math.tan(vFov / 2) * camera.aspect; // half the visible width at the target
-  const panelShift = fullHalfW * (310 / innerWidth);
+  const panelShift = fullHalfW * (PANEL_W() / viewW);
   controls.target.copy(center).addScaledVector(right, panelShift);
   camera.position.copy(controls.target).addScaledVector(dir, dist);
 }
@@ -817,6 +860,28 @@ function updateHud() {
 
 // ---------- GUI ----------
 const gui = new GUI({ title: 'Controls', width: 300 });
+guiEl = gui.domElement;
+{
+  // mobile: start with the controls folded away; the view resizes as the sheet opens/closes
+  if (isMobile) gui.close();
+  let refitTimer = 0, fitted = '';
+  const mobileResize = () => {
+    if (!isMobile) return;
+    resize();
+    const size = `${viewW}x${viewH}`;
+    if (size === fitted) return;      // only refit when the 3D view itself changed size
+    clearTimeout(refitTimer);
+    refitTimer = setTimeout(() => { fitted = `${viewW}x${viewH}`; if (entities.length) frameAll(); }, 250);
+  };
+  new ResizeObserver(mobileResize).observe(guiEl);
+  addEventListener('resize', mobileResize); // rotation
+  const onModeChange = () => {
+    isMobile = MOBILE_QUERY.matches;
+    resize();
+    if (entities.length) frameAll();
+  };
+  MOBILE_QUERY.addEventListener('change', onModeChange);
+}
 let entFolder = null, selCtl = null;
 const actions = {
   add() { addEntity({ ...entities[S.selected]?.p, ghost: false }); select(entities.length - 1); refit(); },
