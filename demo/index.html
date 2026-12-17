@@ -41,19 +41,52 @@
     opacity: .75; transition: opacity .15s, color .15s, border-color .15s; touch-action: manipulation; }
   #sideBtn:hover { opacity: 1; color: #e2e8f0; border-color: rgba(148,163,184,.6); }
   #sideBtn.active { color: #7dd3fc; border-color: #38bdf8; opacity: 1; }
+  /* help: ? button + README overlay */
+  #helpBtn { position: fixed; z-index: 6; width: 28px; height: 28px; border-radius: 50%; cursor: pointer; padding: 0;
+    background: rgba(15,20,28,.7); border: 1px solid rgba(148,163,184,.4); color: #cbd5e1; font: 700 15px system-ui, sans-serif;
+    transition: color .15s, border-color .15s; touch-action: manipulation; }
+  #helpBtn:hover { color: #fff; border-color: #94a3b8; }
+  #help { position: fixed; inset: 0; z-index: 2000; display: none; align-items: center; justify-content: center; background: rgba(5,8,12,.72); }
+  #help.open { display: flex; }
+  #help .sheet { position: relative; width: min(820px, 92vw); max-height: 88vh; display: flex; flex-direction: column; background: #131a24;
+    border: 1px solid #263244; border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+  #help .close { position: absolute; top: 8px; right: 10px; width: 32px; height: 32px; border-radius: 50%; border: 0; cursor: pointer;
+    background: transparent; color: #94a3b8; font-size: 22px; line-height: 1; }
+  #help .close:hover { background: #1e293b; color: #fff; }
+  #help .body { overflow-y: auto; padding: 18px 26px 26px; font-size: 14px; line-height: 1.55; color: #cbd5e1; user-select: text; -webkit-user-select: text; overscroll-behavior: contain; }
+  #help h1 { font-size: 22px; margin: 4px 40px 8px 0; color: #f1f5f9; }
+  #help h2 { font-size: 17px; margin: 22px 0 8px; color: #f1f5f9; }
+  #help h3 { font-size: 15px; margin: 18px 0 6px; color: #e2e8f0; }
+  #help hr { border: 0; border-top: 1px solid #263244; margin: 20px 0; }
+  #help a { color: #7dd3fc; }
+  #help code { background: #1e293b; padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+  #help pre { background: #1e293b; padding: 8px 12px; border-radius: 6px; overflow-x: auto; }
+  #help table { border-collapse: collapse; width: 100%; margin: 6px 0 10px; font-size: 13px; }
+  #help th, #help td { border-bottom: 1px solid #1f2a3a; padding: 5px 8px; text-align: left; vertical-align: top; }
+  #help th { color: #94a3b8; font-weight: 600; }
+  #help td:first-child { white-space: nowrap; color: #e2e8f0; }
+  body.mobile #help .sheet { width: 100vw; max-height: none; height: 100%; height: 100dvh; border-radius: 0; border: 0; }
+  body.mobile #help .body { padding: 14px 16px calc(20px + env(safe-area-inset-bottom)); font-size: 13.5px; }
+  body.mobile #help td:first-child { white-space: normal; }
+  body.mobile #hud { max-width: calc(100vw - 52px); }
   #err { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; color: #f87171; white-space: pre-wrap; padding: 40px; }
 </style>
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
   "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/",
-  "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.20/dist/lil-gui.esm.min.js"
+  "lil-gui": "https://cdn.jsdelivr.net/npm/lil-gui@0.20/dist/lil-gui.esm.min.js",
+  "marked": "https://cdn.jsdelivr.net/npm/marked@15/lib/marked.esm.js"
 } }
 </script>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="hud">Loading…</div>
+<button id="helpBtn" type="button" title="Instructions" aria-label="Instructions">?</button>
+<div id="help" role="dialog" aria-modal="true" aria-label="Instructions">
+  <div class="sheet"><button class="close" type="button" aria-label="Close">×</button><div class="body">Loading…</div></div>
+</div>
 <button id="sideBtn" type="button" title="Switch to the side orthographic view">Side view</button>
 <div id="err"></div>
 <script type="module">
@@ -1350,6 +1383,52 @@ sideBtn.addEventListener('click', () => {
 addEventListener('resize', placeSideBtn);
 new ResizeObserver(placeSideBtn).observe(canvas);
 placeSideBtn();
+
+// ---------- help: ? button opens README.md ----------
+const helpBtn = document.getElementById('helpBtn');
+const help = document.getElementById('help');
+const helpBody = help.querySelector('.body');
+let helpLoaded = false;
+function placeHelpBtn() {
+  // top-right corner of the 3D view (desktop: left of the control panel; phone landscape: left of the panel tab)
+  const m = isMobile ? 8 : 12;
+  let right = viewW - PANEL_W();
+  if (isMobile && document.body.classList.contains('landscape') && guiEl) right = Math.min(right, guiEl.getBoundingClientRect().left);
+  helpBtn.style.left = `${right - helpBtn.offsetWidth - m}px`;
+  helpBtn.style.top = `${m}px`;
+}
+async function openHelp() {
+  help.classList.add('open');
+  if (helpLoaded) return;
+  try {
+    const [{ marked }, md] = await Promise.all([
+      import('marked'),
+      fetch('README.md').then((r) => { if (!r.ok) throw new Error(`README.md: ${r.status}`); return r.text(); }),
+    ]);
+    helpBody.innerHTML = marked.parse(md);
+    // heading ids for in-page links, which scroll inside the overlay instead of changing the URL
+    const slug = (t) => t.toLowerCase().trim().replace(/[^\w\s-]/g, '').replace(/\s+/g, '-');
+    helpBody.querySelectorAll('h1, h2, h3').forEach((h) => { h.id = 'help-' + slug(h.textContent); });
+    helpBody.querySelectorAll('a[href]').forEach((a) => {
+      const href = a.getAttribute('href');
+      if (href.startsWith('#')) {
+        a.addEventListener('click', (ev) => { ev.preventDefault(); helpBody.querySelector('#help-' + href.slice(1))?.scrollIntoView({ behavior: 'smooth' }); });
+      } else { a.target = '_blank'; a.rel = 'noopener'; }
+    });
+    helpLoaded = true;
+  } catch (e) {
+    helpBody.textContent = 'Could not load the instructions: ' + e.message;
+  }
+}
+const closeHelp = () => help.classList.remove('open');
+helpBtn.addEventListener('click', openHelp);
+help.querySelector('.close').addEventListener('click', closeHelp);
+help.addEventListener('click', (ev) => { if (ev.target === help) closeHelp(); }); // click outside the sheet
+addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeHelp(); });
+addEventListener('resize', placeHelpBtn);
+new ResizeObserver(placeHelpBtn).observe(canvas);
+if (guiEl) new ResizeObserver(placeHelpBtn).observe(guiEl);
+placeHelpBtn();
 
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
