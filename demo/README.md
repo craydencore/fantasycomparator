@@ -35,6 +35,8 @@ The table in the corner lists every entity with its current arousal, length and 
 
 ## Controls
 
+**Going past a slider:** each slider covers a sensible range. To go beyond it, type a number into the box next to the slider, for example a length of 400 mm or a gap of 500 mm. Values that are fractions stay within their range: Arousal and Circumcised (0–1), Colour strength (0–1) and Foreskin % (0–100).
+
 ### Save / Load
 
 | Control | What it does |
