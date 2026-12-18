@@ -193,6 +193,8 @@ resize();
 
 // ---------- state ----------
 const PALETTE = ['#38bdf8', '#f59e0b', '#a78bfa', '#34d399', '#f472b6', '#facc15', '#fb7185', '#2dd4bf'];
+// Testicle length (mm) of the model at its original scale; "Testicle size (mm)" is measured against it.
+const BALL_REST_MM = 47;
 const DEFAULTS = {
   arousal: 1.0, ghost: false,
   erectLength: 152, erectGirth: 122, flaccidLength: 92, flaccidGirth: 96,
@@ -200,7 +202,7 @@ const DEFAULTS = {
   erectForeskinPct: 15, flaccidForeskinPct: 100, circumcised: 0,
   erectTaper: 0, flaccidTaper: 0,
   angleDeg: 0, curveLatDeg: 0, curveVertDeg: 0,
-  ballsScale: 100, ballsHeight: 0, veins: 65, skinTone: 'w',
+  ballsSize: 45, erectBallsPct: 100, flaccidBallsPct: 100, ballsHeight: 0, veins: 65, skinTone: 'w',
   // custom tone (skinTone: 'custom')
   customSkin: '#f7dbca', customGlans: '#cf7672', autoGlans: true, customBlend: 0.9,
 };
@@ -614,7 +616,9 @@ function applyEntity(ent) {
 
   const smoothT = t * t * (3 - 2 * t);
   const phys = S.physics ? 1 : 0;
-  const bUser = Math.max(0.05, p.ballsScale / 100);
+  // absolute size (mm) x the erect/flaccid percentage, blended by arousal
+  const ballPct = (a) => (p.ballsSize / BALL_REST_MM) * (a / 100);
+  const bUser = Math.max(0.05, ballPct(lerp(p.flaccidBallsPct, p.erectBallsPct)));
   const lenScale = C(curLenM / 0.09, 1.0, 1.15);
   const flaccidArchM = (0.056 + 0.018 * Math.max(0, bUser - 1) + 0.55 * Math.max(0, (diamMm * 0.5 - 15) / 1000)) * lenScale;
 
@@ -633,7 +637,7 @@ function applyEntity(ent) {
   w.uTaper.value = C(lerp(p.flaccidTaper, p.erectTaper) / 100, -0.95, 0.95); // shader limits the visible effect itself
   w.uRootR.value = rootR;
 
-  const ballScale = bUser * C(0.92 + 0.15 * (rScale - 1), 0.8, 1.18);
+  const ballScale = bUser;
   const bh = p.ballsHeight;
   // above 0: raise; 0 to -150: the "low" morph; below -150: keep lowering by moving the bones
   const offY = phys * (-0.004 * (1 - smoothT) + 0.004 * smoothT) + (bh > 0 ? (bh / 100) * 0.01 : 0) + (bh < -150 ? ((bh + 150) / 100) * 0.01 : 0);
@@ -681,7 +685,7 @@ function applyEntity(ent) {
     // extents when fully erect: used for spacing when "Constant gap" is on, so the
     // layout doesn't spread apart as entities droop or shrink
     erect: extents(p.erectLength, p.erectGirth / Math.PI, 1,
-      38 * bUser * C(0.92 + 0.15 * (p.erectGirth / meta.restGirthMm - 1), 0.8, 1.18)),
+      38 * Math.max(0.05, ballPct(p.erectBallsPct))),
   };
 }
 
@@ -1013,6 +1017,11 @@ function serialize() {
 // keep only known keys, with the same type as the default
 function sanitizeParams(src = {}) {
   const out = {};
+  if (src.ballsSize === undefined && Number.isFinite(Number(src.ballsScale))) {
+    const girth = Number.isFinite(Number(src.erectGirth)) ? Number(src.erectGirth) : DEFAULTS.erectGirth;
+    const oldAuto = C(0.92 + 0.15 * (girth / (meta?.restGirthMm || girth) - 1), 0.8, 1.18);
+    src = { ...src, ballsSize: Math.round(BALL_REST_MM * (Number(src.ballsScale) / 100) * oldAuto) };
+  }
   for (const [k, def] of Object.entries(DEFAULTS)) {
     const v = src[k];
     if (typeof def === 'number' && Number.isFinite(Number(v))) out[k] = Number(v);
@@ -1079,6 +1088,7 @@ const SC2_ENTITY_DEFAULTS = Object.freeze({
   erectTaper: 0, flaccidTaper: 0, angleDeg: 0, curveLatDeg: 0, curveVertDeg: 0,
   ballsScale: 100, ballsHeight: 0, veins: 65, skinTone: 'w',
   customSkin: '#f7dbca', customGlans: '#cf7672', autoGlans: true, customBlend: 0.9,
+  ballsSize: 45, erectBallsPct: 100, flaccidBallsPct: 100,
 });
 const SC2_SCENE_DEFAULTS = Object.freeze({
   layout: 'side', gap: 50, physics: true, labels: true, ghostsOnTop: true,
@@ -1095,6 +1105,8 @@ const SC2_ENTITY_CODES = Object.freeze({
   erectForeskinPct: 'k', flaccidForeskinPct: 'l', circumcised: 'm', erectTaper: 'n', flaccidTaper: 'o',
   angleDeg: 'p', curveLatDeg: 'q', curveVertDeg: 'r', ballsScale: 's', ballsHeight: 't', veins: 'u',
   skinTone: 'v', customSkin: 'w', customGlans: 'x', autoGlans: 'y', customBlend: 'z',
+  // 's' (ballsScale, the old "Testicle size %") is retired: links that have it are converted on load
+  ballsSize: 'aa', erectBallsPct: 'ab', flaccidBallsPct: 'ac',
 });
 const SC2_SCENE_CODES = Object.freeze({
   layout: 'a', gap: 'b', physics: 'c', labels: 'd', ghostsOnTop: 'e', grid: 'f', gridUnit: 'g', gridMarkers: 'h',
@@ -1142,7 +1154,12 @@ function fromCompact(o) {
     version: 2,
     scene: { ...SC2_SCENE_DEFAULTS, ...expand(o.s, SC2_SCENE_KEYS) },
     camera: c.length >= 6 ? { position: c.slice(0, 3), target: c.slice(3, 6), zoom: c[6], orthoHalfH: c[7] } : undefined,
-    entities: (Array.isArray(o.e) ? o.e : []).map((e) => ({ name: e.n, params: { ...SC2_ENTITY_DEFAULTS, ...expand(e.p, SC2_ENTITY_KEYS) } })),
+    entities: (Array.isArray(o.e) ? o.e : []).map((e) => {
+      const params = { ...SC2_ENTITY_DEFAULTS, ...expand(e.p, SC2_ENTITY_KEYS) };
+      // older link with only the percentage: let sanitizeParams convert it to mm
+      if (e.p && 's' in e.p && !('aa' in e.p)) delete params.ballsSize;
+      return { name: e.n, params };
+    }),
   };
 }
 
@@ -1309,6 +1326,7 @@ function buildEntityGui() {
   on(er.add(p, 'erectYhead', 70, 130, 1).name('Glans length %'));
   on(er.add(p, 'erectForeskinPct', 0, 100, 1).name('Foreskin %'));
   on(er.add(p, 'erectTaper', -45, 45, 1).name('Taper %'));
+  on(er.add(p, 'erectBallsPct', 50, 150, 1).name('Testicle %'));
 
   const fl = entFolder.addFolder('Flaccid');
   on(fl.add(p, 'flaccidLength', 20, 250, 1).name('Length (mm)'));
@@ -1317,6 +1335,7 @@ function buildEntityGui() {
   on(fl.add(p, 'flaccidYhead', 70, 130, 1).name('Glans length %'));
   on(fl.add(p, 'flaccidForeskinPct', 0, 100, 1).name('Foreskin %'));
   on(fl.add(p, 'flaccidTaper', -45, 45, 1).name('Taper %'));
+  on(fl.add(p, 'flaccidBallsPct', 50, 150, 1).name('Testicle %'));
   fl.close();
 
   const sh = entFolder.addFolder('Shape');
@@ -1324,7 +1343,7 @@ function buildEntityGui() {
   on(sh.add(p, 'curveVertDeg', -45, 45, 1).name('Curve up/down °'));
   on(sh.add(p, 'curveLatDeg', -45, 45, 1).name('Curve left/right °'));
   on(sh.add(p, 'circumcised', 0, 1, 0.01).name('Circumcised'));
-  on(sh.add(p, 'ballsScale', 60, 200, 1).name('Testicle size %'));
+  on(sh.add(p, 'ballsSize', 20, 90, 1).name('Testicle size (mm)'));
   on(sh.add(p, 'ballsHeight', -150, 100, 1).name('Testicle height'));
   sh.close();
 

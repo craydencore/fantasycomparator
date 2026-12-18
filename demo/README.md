@@ -116,6 +116,7 @@ Settings for the selected entity.
 | Glans width % / Glans length % | Size of the head relative to the shaft. |
 | Foreskin % | How much of the head the foreskin covers. |
 | Taper % | How much the shaft narrows toward the tip. |
+| Testicle % | Testicle size in this state, as a percentage of **Testicle size (mm)** in Shape. For example, set Erect lower to show them drawing up and tightening. |
 
 **Shape**
 
@@ -125,7 +126,8 @@ Settings for the selected entity.
 | Curve up/down ° | Upward or downward curve. |
 | Curve left/right ° | Sideways curve. |
 | Circumcised | Removes the foreskin. |
-| Testicle size % / Testicle height | Size and position of the testicles. |
+| Testicle size (mm) | Length of one testicle. The Erect and Flaccid **Testicle %** settings scale it for each state. |
+| Testicle height | How high or low the testicles hang. |
 
 **Skin**
 
